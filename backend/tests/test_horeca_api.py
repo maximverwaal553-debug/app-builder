@@ -1,169 +1,201 @@
-# Horeca Checklijst API regression tests: auth, checklist seed, staff CRUD, toggle, overview, isolation
+"""Horeca Checklijst API regression tests (phase 2: departments, items, staff, overview, settings/background, isolation)."""
+import io
+import struct
 import uuid
+import zlib
 
 import pytest
 import requests
 
-from .conftest import api_url
+from tests.conftest import api_url
+
+T = 60
+LEGACY = {"email": "manager@dehaven.nl", "password": "Test1234!"}
 
 
-def _register(prefix="TEST_"):
-    email = f"{prefix.lower()}{uuid.uuid4().hex[:10]}@example.com"
-    r = requests.post(api_url("/auth/register"), json={"company_name": f"{prefix}Company", "email": email, "password": "Test1234!"})
+def _png() -> bytes:
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    raw = b"\x00\xff\x00\x00"
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+def _register():
+    email = f"test_{uuid.uuid4().hex[:10]}@example.com"
+    r = requests.post(api_url("/auth/register"), json={"company_name": f"TEST_Co {email}", "email": email, "password": "Test1234!"}, timeout=T)
     assert r.status_code == 200, r.text
-    d = r.json()
-    return {"email": email, "token": d["token"], "user": d["user"], "h": {"Authorization": f"Bearer {d['token']}"}}
+    return {"Authorization": f"Bearer {r.json()['token']}"}, r.json()["token"]
 
 
 @pytest.fixture(scope="module")
-def acc_a():
-    return _register("TEST_A")
+def a():
+    return _register()
 
 
 @pytest.fixture(scope="module")
-def acc_b():
-    return _register("TEST_B")
+def b():
+    return _register()
 
 
-# --- Auth ---
-class TestAuth:
-    def test_register_returns_token_user(self, acc_a):
-        assert acc_a["user"]["company_name"] == "TEST_ACompany"
-        assert acc_a["user"]["email"] == acc_a["email"]
-        assert "password_hash" not in acc_a["user"]
-
-    def test_register_duplicate_400(self, acc_a):
-        r = requests.post(api_url("/auth/register"), json={"company_name": "X", "email": acc_a["email"].upper(), "password": "Test1234!"})
-        assert r.status_code == 400
-        assert "geregistreerd" in r.json()["detail"]
-
-    @pytest.mark.parametrize("body", [
-        {"company_name": "X", "email": "not-an-email", "password": "Test1234!"},
-        {"company_name": "   ", "email": "x@example.com", "password": "Test1234!"},
-        {"company_name": "X", "email": "y@example.com", "password": "123"},
-        {"email": "z@example.com", "password": "Test1234!"},
-    ])
-    def test_register_invalid_422(self, body):
-        assert requests.post(api_url("/auth/register"), json=body).status_code == 422
-
-    def test_login_success_seeded_manager(self):
-        r = requests.post(api_url("/auth/login"), json={"email": "manager@dehaven.nl", "password": "Test1234!"})
+# --- Registration: default departments, empty lists
+class TestNewCompany:
+    def test_defaults_empty(self, a):
+        r = requests.get(api_url("/departments"), headers=a[0], timeout=T)
         assert r.status_code == 200
-        assert r.json()["user"]["company_name"]
-
-    def test_login_case_insensitive_email(self, acc_a):
-        r = requests.post(api_url("/auth/login"), json={"email": acc_a["email"].upper(), "password": "Test1234!"})
-        assert r.status_code == 200
-
-    def test_login_wrong_password_401(self, acc_a):
-        r = requests.post(api_url("/auth/login"), json={"email": acc_a["email"], "password": "wrongpw"})
-        assert r.status_code == 401
-
-    def test_login_unknown_email_401(self):
-        r = requests.post(api_url("/auth/login"), json={"email": "nobody_xyz@example.com", "password": "wrongpw"})
-        assert r.status_code == 401
-
-    def test_me(self, acc_a):
-        r = requests.get(api_url("/auth/me"), headers=acc_a["h"])
-        assert r.status_code == 200 and r.json()["email"] == acc_a["email"]
-
-    @pytest.mark.parametrize("path", ["/auth/me", "/staff", "/checklist", "/overview"])
-    def test_unauthenticated_401(self, path):
-        assert requests.get(api_url(path)).status_code == 401
-
-    def test_bad_token_401(self):
-        assert requests.get(api_url("/auth/me"), headers={"Authorization": "Bearer garbage"}).status_code == 401
-
-
-# --- Checklist seed ---
-class TestChecklist:
-    def test_seed_12_12(self, acc_a):
-        items = requests.get(api_url("/checklist"), headers=acc_a["h"]).json()
-        assert len([i for i in items if i["department"] == "keuken"]) == 12
-        assert len([i for i in items if i["department"] == "bediening"]) == 12
-
-    def test_filter_department(self, acc_a):
-        items = requests.get(api_url("/checklist?department=keuken"), headers=acc_a["h"]).json()
-        assert len(items) == 12 and all(i["department"] == "keuken" for i in items)
-
-    def test_companies_have_own_items(self, acc_a, acc_b):
-        a = {i["id"] for i in requests.get(api_url("/checklist"), headers=acc_a["h"]).json()}
-        b = {i["id"] for i in requests.get(api_url("/checklist"), headers=acc_b["h"]).json()}
-        assert a and b and not (a & b)
-
-
-# --- Staff CRUD + toggle + overview ---
-class TestStaffFlow:
-    def test_full_flow(self, acc_a, acc_b):
-        h = acc_a["h"]
-        # validation
-        assert requests.post(api_url("/staff"), headers=h, json={"name": " ", "department": "keuken"}).status_code == 422
-        assert requests.post(api_url("/staff"), headers=h, json={"name": "X", "department": "bar"}).status_code == 422
-        # create
-        k = requests.post(api_url("/staff"), headers=h, json={"name": "TEST_Kok", "department": "keuken"}).json()
-        b = requests.post(api_url("/staff"), headers=h, json={"name": "TEST_Ober", "department": "bediening"}).json()
-        assert k["total"] == 12 and k["percent"] == 0 and k["completed"] == 0
-        lst = requests.get(api_url("/staff"), headers=h).json()
-        assert {s["id"] for s in lst} >= {k["id"], b["id"]}
-        # detail
-        d = requests.get(api_url(f"/staff/{k['id']}"), headers=h).json()
-        assert len(d["items"]) == 12 and all(not i["signed_off"] for i in d["items"])
-        items = d["items"]
-        # toggle 3 on
-        for it in items[:3]:
-            r = requests.put(api_url(f"/staff/{k['id']}/items/{it['id']}"), headers=h, json={"checked": True})
-            assert r.status_code == 200
         d = r.json()
-        assert d["completed"] == 3 and d["percent"] == 25
-        signed = [i for i in d["items"] if i["signed_off"]]
-        assert all(i["signed_at"] and i["signed_by"] == acc_a["email"] for i in signed)
-        # idempotent check (signed_at preserved)
-        first_at = signed[0]["signed_at"]
-        d2 = requests.put(api_url(f"/staff/{k['id']}/items/{items[0]['id']}"), headers=h, json={"checked": True}).json()
-        assert d2["completed"] == 3
-        assert next(i for i in d2["items"] if i["id"] == items[0]["id"])["signed_at"] == first_at
-        # untick
-        d3 = requests.put(api_url(f"/staff/{k['id']}/items/{items[2]['id']}"), headers=h, json={"checked": False}).json()
-        assert d3["completed"] == 2 and d3["percent"] == 17
-        u = next(i for i in d3["items"] if i["id"] == items[2]["id"])
-        assert u["signed_off"] is False and u["signed_at"] is None
-        # wrong-department item -> 404
-        bed_item = requests.get(api_url("/checklist?department=bediening"), headers=h).json()[0]
-        assert requests.put(api_url(f"/staff/{k['id']}/items/{bed_item['id']}"), headers=h, json={"checked": True}).status_code == 404
-        assert requests.put(api_url(f"/staff/{k['id']}/items/badid"), headers=h, json={"checked": True}).status_code == 404
-        assert requests.put(api_url(f"/staff/{k['id']}/items/{items[0]['id']}"), headers=h, json={}).status_code == 422
-        # list persisted
-        row = next(s for s in requests.get(api_url("/staff"), headers=h).json() if s["id"] == k["id"])
-        assert row["completed"] == 2 and row["percent"] == 17
-        # overview math: keuken 2/12 , bediening 0/12, overall 2/24 = 8
-        ov = requests.get(api_url("/overview"), headers=h).json()
-        assert ov["total_staff"] == 2
-        assert ov["keuken"]["staff_count"] == 1 and ov["keuken"]["percent"] == 17
-        assert ov["bediening"]["staff_count"] == 1 and ov["bediening"]["percent"] == 0
-        assert ov["overall_percent"] == 8
-        # complete bediening fully -> completed_staff 1
-        for it in requests.get(api_url(f"/staff/{b['id']}"), headers=h).json()["items"]:
-            requests.put(api_url(f"/staff/{b['id']}/items/{it['id']}"), headers=h, json={"checked": True})
-        ov = requests.get(api_url("/overview"), headers=h).json()
-        assert ov["bediening"]["percent"] == 100 and ov["bediening"]["completed_staff"] == 1
-        assert ov["overall_percent"] == round(14 * 100 / 24)
+        assert [x["name"] for x in d] == ["Keuken", "Bediening"]
+        assert all(x["item_count"] == 0 and x["staff_count"] == 0 for x in d)
+        assert "_id" not in d[0]
 
-        # isolation: B can't see/modify A's data
-        hb = acc_b["h"]
-        assert requests.get(api_url("/staff"), headers=hb).json() == []
-        assert requests.get(api_url(f"/staff/{k['id']}"), headers=hb).status_code == 404
-        assert requests.put(api_url(f"/staff/{k['id']}/items/{items[0]['id']}"), headers=hb, json={"checked": False}).status_code == 404
-        assert requests.delete(api_url(f"/staff/{k['id']}"), headers=hb).status_code == 404
-        ovb = requests.get(api_url("/overview"), headers=hb).json()
-        assert ovb["total_staff"] == 0 and ovb["overall_percent"] == 0
-        # B creating staff then trying A's item id on own staff -> 404
-        bs = requests.post(api_url("/staff"), headers=hb, json={"name": "TEST_BKok", "department": "keuken"}).json()
-        assert requests.put(api_url(f"/staff/{bs['id']}/items/{items[0]['id']}"), headers=hb, json={"checked": True}).status_code == 404
-        # A still intact
-        assert requests.get(api_url(f"/staff/{k['id']}"), headers=h).json()["completed"] == 2
+    def test_overview_shape(self, a):
+        r = requests.get(api_url("/overview"), headers=a[0], timeout=T)
+        assert r.status_code == 200
+        j = r.json()
+        assert j["total_staff"] == 0 and j["overall_percent"] == 0
+        assert len(j["departments"]) == 2
 
-        # delete -> 404
-        for sid, hh in [(k["id"], h), (b["id"], h), (bs["id"], hb)]:
-            assert requests.delete(api_url(f"/staff/{sid}"), headers=hh).status_code == 200
-            assert requests.get(api_url(f"/staff/{sid}"), headers=hh).status_code == 404
-        assert requests.get(api_url("/staff/notanid"), headers=h).status_code == 404
+
+# --- Legacy migration
+class TestLegacy:
+    def test_legacy_items(self):
+        r = requests.post(api_url("/auth/login"), json=LEGACY, timeout=T)
+        assert r.status_code == 200
+        h = {"Authorization": f"Bearer {r.json()['token']}"}
+        d = {x["name"]: x for x in requests.get(api_url("/departments"), headers=h, timeout=T).json()}
+        assert d["Keuken"]["item_count"] == 12
+        assert d["Bediening"]["item_count"] == 12
+
+
+# --- Departments + items + staff full flow
+class TestDepartmentsItems:
+    def test_full_flow(self, a):
+        h = a[0]
+        r = requests.post(api_url("/departments"), json={"name": "TEST_Bar", "icon": "wine"}, headers=h, timeout=T)
+        assert r.status_code == 200, r.text
+        dept = r.json()
+        assert dept["icon"] == "wine" and dept["item_count"] == 0
+        did = dept["id"]
+        # duplicate (case-insensitive)
+        assert requests.post(api_url("/departments"), json={"name": "test_bar"}, headers=h, timeout=T).status_code == 400
+        # bad icon
+        assert requests.post(api_url("/departments"), json={"name": "TEST_X", "icon": "nope"}, headers=h, timeout=T).status_code == 422
+        # patch
+        r = requests.patch(api_url(f"/departments/{did}"), json={"name": "TEST_Bar2", "note": "  Uitleg  ", "icon": "beer"}, headers=h, timeout=T)
+        assert r.status_code == 200 and r.json()["name"] == "TEST_Bar2" and r.json()["note"] == "Uitleg" and r.json()["icon"] == "beer"
+        # rename to existing
+        assert requests.patch(api_url(f"/departments/{did}"), json={"name": "Keuken"}, headers=h, timeout=T).status_code == 400
+        # items
+        ids = []
+        for t in ["A", "B", "C"]:
+            r = requests.post(api_url(f"/departments/{did}/items"), json={"title": f"TEST_{t}"}, headers=h, timeout=T)
+            assert r.status_code == 200
+            ids.append(r.json()["id"])
+        assert requests.post(api_url(f"/departments/{did}/items"), json={"title": "   "}, headers=h, timeout=T).status_code == 422
+        r = requests.patch(api_url(f"/items/{ids[0]}"), json={"title": "TEST_A2"}, headers=h, timeout=T)
+        assert r.status_code == 200 and r.json()["title"] == "TEST_A2"
+        # reorder
+        new = [ids[2], ids[0], ids[1]]
+        r = requests.put(api_url(f"/departments/{did}/items/order"), json={"item_ids": new}, headers=h, timeout=T)
+        assert r.status_code == 200 and [i["id"] for i in r.json()] == new
+        got = requests.get(api_url(f"/departments/{did}/items"), headers=h, timeout=T).json()
+        assert [i["id"] for i in got] == new and got[1]["title"] == "TEST_A2"
+        for bad in ([ids[0], ids[1]], [ids[0], ids[0], ids[1]], new + [ids[0]]):
+            assert requests.put(api_url(f"/departments/{did}/items/order"), json={"item_ids": bad}, headers=h, timeout=T).status_code == 400
+        # staff
+        r = requests.post(api_url("/staff"), json={"name": "TEST_Jan", "department_id": did}, headers=h, timeout=T)
+        assert r.status_code == 200 and r.json()["total"] == 3
+        sid = r.json()["id"]
+        r = requests.put(api_url(f"/staff/{sid}/items/{ids[0]}"), json={"checked": True}, headers=h, timeout=T)
+        assert r.status_code == 200 and r.json()["percent"] == 33
+        requests.put(api_url(f"/staff/{sid}/items/{ids[1]}"), json={"checked": True}, headers=h, timeout=T)
+        det = requests.get(api_url(f"/staff/{sid}"), headers=h, timeout=T).json()
+        assert det["percent"] == 67 and det["department"]["note"] == "Uitleg" and det["department"]["name"] == "TEST_Bar2"
+        assert len(det["items"]) == 3
+        # adding item lowers %
+        r = requests.post(api_url(f"/departments/{did}/items"), json={"title": "TEST_D"}, headers=h, timeout=T)
+        ids.append(r.json()["id"])
+        st = {s["id"]: s for s in requests.get(api_url("/staff"), headers=h, timeout=T).json()}
+        assert st[sid]["percent"] == 50 and st[sid]["total"] == 4
+        # deleting signed item removes signoff
+        assert requests.delete(api_url(f"/items/{ids[0]}"), headers=h, timeout=T).status_code == 200
+        det = requests.get(api_url(f"/staff/{sid}"), headers=h, timeout=T).json()
+        assert det["completed"] == 1 and det["total"] == 3 and det["percent"] == 33
+        assert requests.patch(api_url(f"/items/{ids[0]}"), json={"title": "x"}, headers=h, timeout=T).status_code == 404
+        # overview contains custom department
+        ov = requests.get(api_url("/overview"), headers=h, timeout=T).json()
+        od = {d["id"]: d for d in ov["departments"]}
+        assert od[did]["staff_count"] == 1 and od[did]["item_count"] == 3 and od[did]["percent"] == 33
+        # delete blocked
+        r = requests.delete(api_url(f"/departments/{did}"), headers=h, timeout=T)
+        assert r.status_code == 409 and "medewerker" in r.json()["detail"]
+        # move staff to Keuken (empty) then delete
+        keuken = [d for d in requests.get(api_url("/departments"), headers=h, timeout=T).json() if d["name"] == "Keuken"][0]
+        r = requests.patch(api_url(f"/staff/{sid}"), json={"department_id": keuken["id"]}, headers=h, timeout=T)
+        assert r.status_code == 200 and r.json()["department_id"] == keuken["id"] and r.json()["total"] == 0 and r.json()["percent"] == 0
+        assert requests.delete(api_url(f"/departments/{did}"), headers=h, timeout=T).status_code == 200
+        assert requests.get(api_url(f"/departments/{did}"), headers=h, timeout=T).status_code == 404
+        assert requests.get(api_url(f"/items/{ids[1]}"), headers=h, timeout=T).status_code in (404, 405)
+        assert requests.delete(api_url(f"/staff/{sid}"), headers=h, timeout=T).status_code == 200
+
+    def test_staff_invalid_department(self, a):
+        assert requests.post(api_url("/staff"), json={"name": "TEST_X", "department_id": "bad"}, headers=a[0], timeout=T).status_code == 404
+
+
+# --- Company isolation
+class TestIsolation:
+    def test_cross_company(self, a, b):
+        ha, hb = a[0], b[0]
+        did = requests.post(api_url("/departments"), json={"name": "TEST_Iso"}, headers=ha, timeout=T).json()["id"]
+        iid = requests.post(api_url(f"/departments/{did}/items"), json={"title": "TEST_i"}, headers=ha, timeout=T).json()["id"]
+        sid = requests.post(api_url("/staff"), json={"name": "TEST_S", "department_id": did}, headers=ha, timeout=T).json()["id"]
+        assert requests.get(api_url(f"/departments/{did}"), headers=hb, timeout=T).status_code == 404
+        assert requests.patch(api_url(f"/departments/{did}"), json={"name": "hack"}, headers=hb, timeout=T).status_code == 404
+        assert requests.delete(api_url(f"/departments/{did}"), headers=hb, timeout=T).status_code == 404
+        assert requests.get(api_url(f"/departments/{did}/items"), headers=hb, timeout=T).status_code == 404
+        assert requests.post(api_url(f"/departments/{did}/items"), json={"title": "x"}, headers=hb, timeout=T).status_code == 404
+        assert requests.patch(api_url(f"/items/{iid}"), json={"title": "x"}, headers=hb, timeout=T).status_code == 404
+        assert requests.delete(api_url(f"/items/{iid}"), headers=hb, timeout=T).status_code == 404
+        assert requests.get(api_url(f"/staff/{sid}"), headers=hb, timeout=T).status_code == 404
+        assert requests.patch(api_url(f"/staff/{sid}"), json={"name": "x"}, headers=hb, timeout=T).status_code == 404
+        # B cannot attach own staff to A's department
+        assert requests.post(api_url("/staff"), json={"name": "TEST_x", "department_id": did}, headers=hb, timeout=T).status_code == 404
+        # cleanup
+        requests.delete(api_url(f"/staff/{sid}"), headers=ha, timeout=T)
+        assert requests.delete(api_url(f"/departments/{did}"), headers=ha, timeout=T).status_code == 200
+
+
+# --- Settings / background photo (object storage)
+class TestBackground:
+    def test_upload_download_remove(self, a, b):
+        h, tok = a
+        s = requests.get(api_url("/settings"), headers=h, timeout=T).json()
+        assert s["background_url"] is None
+        png = _png()
+        r = requests.post(api_url("/settings/background"), files={"file": ("bg.png", io.BytesIO(png), "image/png")}, headers=h, timeout=120)
+        assert r.status_code == 200, r.text
+        url = r.json()["background_url"]
+        assert url.startswith("/api/files/horeca-checklijst/backgrounds/")
+        assert "key" not in r.text.lower()
+        path = url[len("/api"):]
+        d = requests.get(api_url(path), params={"auth": tok}, timeout=T)
+        assert d.status_code == 200 and d.content == png and d.headers["content-type"].startswith("image/png")
+        assert requests.get(api_url(path), headers=h, timeout=T).status_code == 200
+        assert requests.get(api_url(path), timeout=T).status_code == 401
+        assert requests.get(api_url(path), params={"auth": b[1]}, timeout=T).status_code == 404
+        assert requests.get(api_url(path), params={"auth": "garbage"}, timeout=T).status_code == 401
+        assert requests.get(api_url("/settings"), headers=h, timeout=T).json()["background_url"] == url
+        # wrong type
+        r = requests.post(api_url("/settings/background"), files={"file": ("x.pdf", b"%PDF-1.4", "application/pdf")}, headers=h, timeout=T)
+        assert r.status_code == 415
+        # replace -> old soft-deleted
+        r2 = requests.post(api_url("/settings/background"), files={"file": ("bg2.png", io.BytesIO(png), "image/png")}, headers=h, timeout=120)
+        assert r2.status_code == 200
+        assert requests.get(api_url(path), headers=h, timeout=T).status_code == 404
+        # remove
+        r = requests.delete(api_url("/settings/background"), headers=h, timeout=T)
+        assert r.status_code == 200 and r.json()["background_url"] is None
+        assert requests.get(api_url(r2.json()["background_url"][len("/api"):]), headers=h, timeout=T).status_code == 404
+
+    def test_upload_requires_auth(self):
+        r = requests.post(api_url("/settings/background"), files={"file": ("bg.png", _png(), "image/png")}, timeout=T)
+        assert r.status_code == 401

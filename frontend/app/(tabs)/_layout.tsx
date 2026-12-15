@@ -31,6 +31,14 @@ export default function TabsLayout() {
           <NativeTabs.Trigger.Icon sf={{ default: "person.2", selected: "person.2.fill" }} />
           <NativeTabs.Trigger.Label>Personeel</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
+        <NativeTabs.Trigger name="checklijst">
+          <NativeTabs.Trigger.Icon sf={{ default: "checklist", selected: "checklist" }} />
+          <NativeTabs.Trigger.Label>Checklijst</NativeTabs.Trigger.Label>
+        </NativeTabs.Trigger>
+        <NativeTabs.Trigger name="instellingen">
+          <NativeTabs.Trigger.Icon sf={{ default: "gearshape", selected: "gearshape.fill" }} />
+          <NativeTabs.Trigger.Label>Instellingen</NativeTabs.Trigger.Label>
+        </NativeTabs.Trigger>
       </NativeTabs>
     );
   }
@@ -66,6 +74,24 @@ export default function TabsLayout() {
           tabBarButtonTestID: "tab-personeel",
           tabBarAccessibilityLabel: "Personeel",
           tabBarIcon: ({ color, size }) => <Icon name="users" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="checklijst"
+        options={{
+          title: "Checklijst",
+          tabBarButtonTestID: "tab-checklijst",
+          tabBarAccessibilityLabel: "Checklijst",
+          tabBarIcon: ({ color, size }) => <Icon name="list-checks" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="instellingen"
+        options={{
+          title: "Instellingen",
+          tabBarButtonTestID: "tab-instellingen",
+          tabBarAccessibilityLabel: "Instellingen",
+          tabBarIcon: ({ color, size }) => <Icon name="settings" size={size} color={color} />,
         }}
       />
     </Tabs>

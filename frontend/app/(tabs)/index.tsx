@@ -7,10 +7,12 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, View } from "
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, Department, DeptStats, Overview } from "@/src/api";
+import { api, DeptStats, fileUrl, Overview } from "@/src/api";
 import { useAuth } from "@/src/auth";
+import { ScreenBackground } from "@/src/components/screen-background";
 import { ConfirmSheet } from "@/src/components/sheet";
-import { ErrorState, Icon, ProgressBar, T } from "@/src/components/ui";
+import { DeptIcon, ErrorState, Icon, ProgressBar, T, useDeptColors } from "@/src/components/ui";
+import { useSettings } from "@/src/departments";
 import { NATIVE_TAB_BAR_HEIGHT, USE_NATIVE_TABS } from "@/src/platform";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
 
@@ -23,13 +25,19 @@ export default function OverviewScreen() {
   const [confirmLogout, setConfirmLogout] = useState(false);
   const q = useQuery({ queryKey: ["overview"], queryFn: () => api<Overview>("/overview"), enabled: !!user });
   const data = q.data;
+  const bgUrl = useSettings().data?.background_url;
 
   const bottomPad = (USE_NATIVE_TABS ? insets.bottom + NATIVE_TAB_BAR_HEIGHT : 0) + space.xl;
 
   return (
-    <View style={styles.root} testID="overview-screen">
+    <ScreenBackground testID="overview-screen">
       <View style={styles.hero}>
-        <Image source={require("../../assets/images/dashboard-hero.jpg")} style={styles.abs} contentFit="cover" />
+        <Image
+          source={bgUrl ? { uri: fileUrl(bgUrl) } : require("../../assets/images/dashboard-hero.jpg")}
+          style={styles.abs}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+        />
         <LinearGradient colors={["rgba(0,0,0,0.25)", "rgba(0,0,0,0.78)"]} style={styles.abs} />
         <View style={[styles.heroInner, { paddingTop: insets.top + space.md }]}>
           <View style={styles.heroTop}>
@@ -78,8 +86,27 @@ export default function OverviewScreen() {
         ) : data ? (
           <>
             <T variant="heading">Per afdeling</T>
-            <DeptCard department="keuken" stats={data.keuken} index={0} onPress={() => router.push({ pathname: "/(tabs)/personeel", params: { afdeling: "keuken" } })} />
-            <DeptCard department="bediening" stats={data.bediening} index={1} onPress={() => router.push({ pathname: "/(tabs)/personeel", params: { afdeling: "bediening" } })} />
+            {data.departments.map((d, i) => (
+              <DeptCard key={d.id} stats={d} index={i} onPress={() => router.push({ pathname: "/(tabs)/personeel", params: { afdeling: d.id } })} />
+            ))}
+            {data.departments.length === 0 || data.departments.every((d) => d.item_count === 0) ? (
+              <Pressable
+                testID="overview-setup-checklist"
+                accessibilityRole="button"
+                accessibilityLabel="Stel je checklijst samen"
+                onPress={() => router.push("/(tabs)/checklijst")}
+                style={({ pressed }) => [styles.cta, pressed && { opacity: 0.85 }]}
+              >
+                <View style={styles.ctaIcon}>
+                  <Icon name="list-checks" size={22} color={colors.onBrandPrimary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <T variant="bodyStrong">Stel je checklijst samen</T>
+                  <T variant="caption">Voeg per afdeling de taken toe die je wilt aftekenen.</T>
+                </View>
+                <Icon name="chevron-right" size={22} color={colors.muted} />
+              </Pressable>
+            ) : null}
             {data.total_staff === 0 ? (
               <Pressable
                 testID="overview-add-first-staff"
@@ -93,7 +120,7 @@ export default function OverviewScreen() {
                 </View>
                 <View style={{ flex: 1 }}>
                   <T variant="bodyStrong">Voeg je eerste medewerker toe</T>
-                  <T variant="caption">De standaard checklijst staat al voor je klaar.</T>
+                  <T variant="caption">Geef elke medewerker een afdeling en teken taken af.</T>
                 </View>
                 <Icon name="chevron-right" size={22} color={colors.muted} />
               </Pressable>
@@ -115,36 +142,35 @@ export default function OverviewScreen() {
           router.replace("/login");
         }}
       />
-    </View>
+    </ScreenBackground>
   );
 }
 
-function DeptCard({ department, stats, index, onPress }: { department: Department; stats: DeptStats; index: number; onPress: () => void }) {
+function DeptCard({ stats, index, onPress }: { stats: DeptStats; index: number; onPress: () => void }) {
   const styles = useStyles();
   const { colors } = useTheme();
-  const isK = department === "keuken";
-  const accent = isK ? colors.keuken : colors.bediening;
-  const label = isK ? "Keuken" : "Bediening";
+  const accent = useDeptColors(stats.color).fg;
   return (
     <Animated.View entering={FadeInDown.delay(index * 80).duration(350)}>
       <Pressable
-        testID={`overview-dept-card-${department}`}
+        testID={`overview-dept-card-${stats.id}`}
         accessibilityRole="button"
-        accessibilityLabel={`${label}: ${stats.staff_count} medewerkers, ${stats.percent} procent voortgang`}
+        accessibilityLabel={`${stats.name}: ${stats.staff_count} medewerkers, ${stats.percent} procent voortgang`}
         onPress={onPress}
         style={({ pressed }) => [styles.card, pressed && { transform: [{ scale: 0.99 }], opacity: 0.95 }]}
       >
         <View style={styles.cardHead}>
-          <View style={[styles.deptIcon, { backgroundColor: isK ? colors.keukenTint : colors.bedieningTint }]}>
-            <Icon name={isK ? "chef-hat" : "concierge-bell"} size={24} color={accent} />
-          </View>
+          <DeptIcon department={stats} />
           <View style={{ flex: 1 }}>
-            <T variant="heading">{label}</T>
-            <T variant="caption" testID={`overview-dept-count-${department}`}>
-              {stats.staff_count} {stats.staff_count === 1 ? "medewerker" : "medewerkers"}
+            <T variant="heading" numberOfLines={2}>
+              {stats.name}
+            </T>
+            <T variant="caption" testID={`overview-dept-count-${stats.id}`}>
+              {stats.staff_count} {stats.staff_count === 1 ? "medewerker" : "medewerkers"} · {stats.item_count}{" "}
+              {stats.item_count === 1 ? "taak" : "taken"}
             </T>
           </View>
-          <T style={[styles.pct, { color: accent }]} testID={`overview-dept-percent-${department}`}>
+          <T style={[styles.pct, { color: accent }]} testID={`overview-dept-percent-${stats.id}`}>
             {stats.percent}%
           </T>
         </View>

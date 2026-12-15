@@ -7,11 +7,15 @@ import { useState } from "react";
 import { ActivityIndicator, FlatList, Platform, Pressable, RefreshControl, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, DEPARTMENT_LABEL, StaffDetail, StaffItem } from "@/src/api";
+import { api, StaffDetail, StaffItem } from "@/src/api";
 import { useAuth } from "@/src/auth";
-import { ConfirmSheet } from "@/src/components/sheet";
+import { DepartmentPicker } from "@/src/components/department-picker";
+import { NoteCard } from "@/src/components/note-card";
+import { ScreenBackground } from "@/src/components/screen-background";
+import { ConfirmSheet, Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
-import { Button, DeptBadge, ErrorState, Icon, ProgressBar, T } from "@/src/components/ui";
+import { Button, DeptBadge, ErrorState, Icon, ProgressBar, T, useDeptColors } from "@/src/components/ui";
+import { useDepartments } from "@/src/departments";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
 
 dayjs.locale("nl");
@@ -63,9 +67,8 @@ export default function StaffDetailScreen() {
   const del = useMutation({
     mutationFn: () => api(`/staff/${id}`, { method: "DELETE" }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["staff"], exact: true });
-      qc.invalidateQueries({ queryKey: ["overview"] });
       qc.removeQueries({ queryKey: key });
+      qc.invalidateQueries();
       setConfirmDelete(false);
       toast(`${q.data?.name ?? "Medewerker"} is verwijderd`);
       router.back();
@@ -73,8 +76,22 @@ export default function StaffDetailScreen() {
     onError: (e: Error) => toast(e.message, "error"),
   });
 
+  const [moving, setMoving] = useState(false);
+  const [moveTo, setMoveTo] = useState<string | undefined>();
+  const { departments } = useDepartments();
+  const move = useMutation({
+    mutationFn: (departmentId: string) => api<StaffDetail>(`/staff/${id}`, { method: "PATCH", body: { department_id: departmentId } }),
+    onSuccess: (d) => {
+      qc.setQueryData(key, d);
+      qc.invalidateQueries();
+      setMoving(false);
+      toast(`${d.name} staat nu bij ${d.department.name}`);
+    },
+    onError: (e: Error) => toast(e.message, "error"),
+  });
+
   const data = q.data;
-  const accent = data?.department === "bediening" ? colors.bediening : colors.keuken;
+  const accent = useDeptColors(data?.department.color ?? 0).fg;
 
   if (!authLoading && !user) return <Redirect href="/login" />;
 
@@ -84,7 +101,7 @@ export default function StaffDetailScreen() {
   };
 
   return (
-    <View style={styles.root} testID="staff-detail-screen">
+    <ScreenBackground testID="staff-detail-screen">
       <View style={[styles.header, { paddingTop: insets.top + space.sm }]}>
         <View style={styles.nav}>
           <Pressable
@@ -104,7 +121,21 @@ export default function StaffDetailScreen() {
               <T variant="title" testID="staff-detail-name" accessibilityRole="header" numberOfLines={2}>
                 {data.name}
               </T>
-              <DeptBadge department={data.department} testID="staff-detail-department" />
+              <View style={styles.deptRow}>
+                <DeptBadge department={data.department} testID="staff-detail-department" />
+                <Pressable
+                  testID="staff-detail-change-department"
+                  accessibilityRole="button"
+                  accessibilityLabel="Afdeling wijzigen"
+                  onPress={() => {
+                    setMoveTo(data.department_id);
+                    setMoving(true);
+                  }}
+                  style={styles.changeDept}
+                >
+                  <T style={styles.changeDeptText}>Wijzigen</T>
+                </Pressable>
+              </View>
             </View>
             <View style={styles.progressCard}>
               <View style={styles.progressRow}>
@@ -133,9 +164,27 @@ export default function StaffDetailScreen() {
           contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + space.xl }]}
           refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => { q.refetch(); }} tintColor={colors.brandPrimary} />}
           ListHeaderComponent={
-            <T variant="label" style={styles.listTitle}>
-              Checklijst {DEPARTMENT_LABEL[data.department]}
-            </T>
+            <View style={{ gap: space.md }}>
+              {data.department.note ? <NoteCard note={data.department.note} testID="staff-detail-note" /> : null}
+              <T variant="label" style={styles.listTitle}>
+                Checklijst {data.department.name}
+              </T>
+            </View>
+          }
+          ListEmptyComponent={
+            <View style={styles.empty} testID="staff-detail-empty">
+              <Icon name="list-checks" size={32} color={colors.brandPrimary} />
+              <T variant="bodyStrong" style={{ textAlign: "center" }}>
+                Nog geen taken voor {data.department.name}
+              </T>
+              <Button
+                title="Taken toevoegen"
+                icon="plus"
+                variant="secondary"
+                onPress={() => router.push(`/afdeling/${data.department_id}`)}
+                testID="staff-detail-manage-items"
+              />
+            </View>
           }
           ItemSeparatorComponent={() => <View style={styles.sep} />}
           renderItem={({ item, index }) => (
@@ -169,7 +218,21 @@ export default function StaffDetailScreen() {
         onClose={() => setConfirmDelete(false)}
         onConfirm={() => del.mutate()}
       />
-    </View>
+      <Sheet visible={moving} onClose={() => setMoving(false)} title="Afdeling wijzigen" testID="move-department-sheet">
+        <View style={{ gap: space.lg }}>
+          <T style={{ color: colors.muted }}>Afgetekende taken blijven bewaard als je later terugwisselt.</T>
+          <DepartmentPicker departments={departments} value={moveTo} onChange={setMoveTo} testIDPrefix="move-department" />
+          <Button
+            title="Opslaan"
+            icon="check"
+            loading={move.isPending}
+            disabled={!moveTo || moveTo === data?.department_id}
+            onPress={() => moveTo && move.mutate(moveTo)}
+            testID="move-department-save-button"
+          />
+        </View>
+      </Sheet>
+    </ScreenBackground>
   );
 }
 
@@ -224,11 +287,22 @@ function ChecklistRow({
 
 const useStyles = makeStyles((c) => ({
   root: { flex: 1, backgroundColor: c.surface },
+  deptRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  changeDept: { minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm },
+  changeDeptText: { fontFamily: fonts.semibold, fontSize: 14, color: c.brandPrimary },
+  empty: {
+    alignItems: "center",
+    gap: space.md,
+    padding: space.xl,
+    borderRadius: radius.md,
+    backgroundColor: c.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
   header: {
     paddingHorizontal: space.xl,
     paddingBottom: space.lg,
     gap: space.md,
-    backgroundColor: c.surface,
     borderBottomWidth: 1,
     borderBottomColor: c.divider,
   },

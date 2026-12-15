@@ -4,18 +4,24 @@ import os
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Optional
 
 import bcrypt
 import jwt
 from bson import ObjectId
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+import uuid
+
+import requests
+from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, field_validator
 from pymongo import ASCENDING, IndexModel
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.cors import CORSMiddleware
+
+from storage import APP_NAME, get_object, put_object
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
@@ -28,8 +34,13 @@ TOKEN_DAYS = 30
 
 INDEXES: dict[str, list[IndexModel]] = {
     "users": [IndexModel([("email", ASCENDING)], name="email_unique", unique=True)],
-    "checklist_items": [IndexModel([("company_id", ASCENDING), ("department", ASCENDING), ("order", ASCENDING)], name="company_dept_order")],
-    "staff": [IndexModel([("company_id", ASCENDING), ("created_at", ASCENDING)], name="company_created")],
+    "departments": [IndexModel([("company_id", ASCENDING), ("order", ASCENDING)], name="company_order")],
+    "checklist_items": [IndexModel([("company_id", ASCENDING), ("department_id", ASCENDING), ("order", ASCENDING)], name="company_deptid_order")],
+    "staff": [
+        IndexModel([("company_id", ASCENDING), ("created_at", ASCENDING)], name="company_created"),
+        IndexModel([("company_id", ASCENDING), ("department_id", ASCENDING)], name="company_deptid"),
+    ],
+    "files": [IndexModel([("company_id", ASCENDING), ("storage_path", ASCENDING)], name="company_path")],
     "signoffs": [
         IndexModel([("company_id", ASCENDING), ("staff_id", ASCENDING), ("item_id", ASCENDING)], name="company_staff_item", unique=True),
     ],
@@ -47,7 +58,6 @@ async def ensure_indexes() -> None:
 
 # ---------- Mongo helpers ----------
 PyObjectId = Annotated[str, BeforeValidator(lambda v: str(v) if isinstance(v, ObjectId) else v)]
-Department = Literal["keuken", "bediening"]
 
 
 class BaseDocument(BaseModel):
@@ -69,6 +79,7 @@ class BaseDocument(BaseModel):
 class Company(BaseDocument):
     name: str
     created_at: str
+    background_path: Optional[str] = None
 
 
 class User(BaseDocument):
@@ -78,9 +89,19 @@ class User(BaseDocument):
     created_at: str
 
 
+class Department(BaseDocument):
+    company_id: PyObjectId
+    name: str
+    note: str = ""
+    icon: str = "clipboard-list"
+    color: int = 0
+    order: int = 0
+    created_at: str
+
+
 class ChecklistItem(BaseDocument):
     company_id: PyObjectId
-    department: Department
+    department_id: PyObjectId
     title: str
     order: int
 
@@ -88,7 +109,7 @@ class ChecklistItem(BaseDocument):
 class Staff(BaseDocument):
     company_id: PyObjectId
     name: str
-    department: Department
+    department_id: PyObjectId
     created_at: str
 
 
@@ -100,46 +121,44 @@ class Signoff(BaseDocument):
     signed_by: str
 
 
-# ---------- Seed ----------
-STANDARD_CHECKLIST: dict[str, list[str]] = {
-    "keuken": [
-        "Persoonlijke hygiëne en handen wassen volgens HACCP",
-        "HACCP-principes en kritische controlepunten kennen",
-        "Temperatuurregistratie koelingen en vriezers bijhouden",
-        "Koelcel beheren volgens FIFO en etiketteren",
-        "Allergenen kennen en kruisbesmetting voorkomen",
-        "Messen veilig gebruiken, slijpen en opbergen",
-        "Mise en place voorbereiden volgens receptuur",
-        "Snijtechnieken: brunoise, julienne en chiffonade",
-        "Kooktechnieken: braden, pocheren en garen",
-        "Goederenontvangst controleren en opslaan",
-        "Schoonmaakschema keuken uitvoeren en aftekenen",
-        "Afwas en vaatwasser correct bedienen",
-    ],
-    "bediening": [
-        "Gasten ontvangen en naar tafel begeleiden",
-        "Tafel dekken volgens huisstijl",
-        "Menukaart en gerechten uitleggen",
-        "Allergenen uitleggen en doorgeven aan de keuken",
-        "Bestelling opnemen in de kassa",
-        "Dranken tappen en schenken",
-        "Wijn presenteren, openen en serveren",
-        "Gerechten serveren en tafels afruimen",
-        "Afrekenen: pin, contant en splitsen",
-        "Klachten professioneel afhandelen",
-        "Reserveringen en telefoon aannemen",
-        "Openings- en sluitingsprocedure uitvoeren",
-    ],
+class FileRecord(BaseDocument):
+    company_id: PyObjectId
+    storage_path: str
+    original_filename: str
+    content_type: str
+    size: int
+    is_deleted: bool = False
+    created_at: str
+
+
+# ---------- Departments: defaults + legacy migration ----------
+DEPT_ICONS = {
+    "chef-hat", "concierge-bell", "wine", "beer", "coffee", "glass-water", "soup", "pizza",
+    "croissant", "cake-slice", "ice-cream-cone", "spray-can", "sparkles", "clipboard-list", "briefcase", "users",
 }
+PALETTE_SIZE = 6
+DEFAULT_DEPARTMENTS = [("keuken", "Keuken", "chef-hat"), ("bediening", "Bediening", "concierge-bell")]
 
 
-async def seed_checklist(company_id: str) -> None:
-    docs = [
-        ChecklistItem(company_id=company_id, department=dept, title=title, order=i).to_mongo()
-        for dept, titles in STANDARD_CHECKLIST.items()
-        for i, title in enumerate(titles)
-    ]
-    await db.checklist_items.insert_many(docs)
+async def create_default_departments(company_id: str) -> dict[str, str]:
+    ids: dict[str, str] = {}
+    for i, (key, name, icon) in enumerate(DEFAULT_DEPARTMENTS):
+        d = Department(company_id=company_id, name=name, icon=icon, color=i, order=i, created_at=now_iso())
+        ids[key] = str((await db.departments.insert_one(d.to_mongo())).inserted_id)
+    return ids
+
+
+async def migrate_legacy_departments() -> None:
+    """Phase 1 stored department as 'keuken'/'bediening' strings; convert to per-company department docs."""
+    for c in await db.companies.find({}, {"_id": 1}).to_list(None):
+        cid = c["_id"]
+        if await db.departments.count_documents({"company_id": cid}):
+            continue
+        ids = await create_default_departments(str(cid))
+        for key, did in ids.items():
+            change = {"$set": {"department_id": ObjectId(did)}, "$unset": {"department": ""}}
+            await db.checklist_items.update_many({"company_id": cid, "department": key}, change)
+            await db.staff.update_many({"company_id": cid, "department": key}, change)
 
 
 # ---------- Auth ----------
@@ -165,8 +184,12 @@ class CurrentUser(BaseModel):
 async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> CurrentUser:
     if not creds:
         raise HTTPException(401, "Niet ingelogd")
+    return await user_from_token(creds.credentials)
+
+
+async def user_from_token(token: str) -> CurrentUser:
     try:
-        payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
     except jwt.PyJWTError:
         raise HTTPException(401, "Sessie verlopen, log opnieuw in")
     doc = await db.users.find_one({"_id": ObjectId(payload["sub"])})
@@ -227,7 +250,7 @@ async def register(body: RegisterIn):
     except Exception:
         await db.companies.delete_one({"_id": ObjectId(cid)})
         raise HTTPException(400, "Dit e-mailadres is al geregistreerd")
-    await seed_checklist(cid)
+    await create_default_departments(cid)
     return AuthOut(token=make_token(uid, cid), user=CurrentUser(id=uid, email=email, company_id=cid, company_name=company.name))
 
 
@@ -249,31 +272,10 @@ async def me(user: CurrentUser = Depends(get_current_user)):
     return user
 
 
-# ---------- Checklist ----------
-class ChecklistItemOut(BaseModel):
-    id: str
-    department: Department
-    title: str
-    order: int
-
-
-async def company_items(cid: str, department: Optional[str] = None) -> list[ChecklistItem]:
-    q: dict = {"company_id": ObjectId(cid)}
-    if department:
-        q["department"] = department
-    docs = await db.checklist_items.find(q).sort([("department", 1), ("order", 1)]).to_list(1000)
-    return [ChecklistItem.from_mongo(d) for d in docs]
-
-
-@api.get("/checklist", response_model=list[ChecklistItemOut])
-async def get_checklist(department: Optional[Department] = None, user: CurrentUser = Depends(get_current_user)):
-    return [ChecklistItemOut(id=i.id, department=i.department, title=i.title, order=i.order) for i in await company_items(user.company_id, department)]
-
-
-# ---------- Staff ----------
-class StaffIn(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
-    department: Department
+# ---------- Departments ----------
+class DepartmentIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    icon: Optional[str] = None
 
     @field_validator("name")
     @classmethod
@@ -284,10 +286,254 @@ class StaffIn(BaseModel):
         return v
 
 
+class DepartmentPatch(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    note: Optional[str] = Field(default=None, max_length=600)
+    icon: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if not v:
+            raise ValueError("Naam is verplicht")
+        return v
+
+
+class DepartmentOut(BaseModel):
+    id: str
+    name: str
+    note: str
+    icon: str
+    color: int
+    order: int
+    item_count: int = 0
+    staff_count: int = 0
+
+
+def dept_out(d: Department, item_count: int = 0, staff_count: int = 0) -> DepartmentOut:
+    return DepartmentOut(id=d.id, name=d.name, note=d.note, icon=d.icon, color=d.color, order=d.order, item_count=item_count, staff_count=staff_count)
+
+
+def check_icon(icon: Optional[str]) -> None:
+    if icon is not None and icon not in DEPT_ICONS:
+        raise HTTPException(422, "Onbekend pictogram")
+
+
+async def company_departments(cid: str) -> list[Department]:
+    docs = await db.departments.find({"company_id": ObjectId(cid)}).sort([("order", 1), ("created_at", 1)]).to_list(200)
+    return [Department.from_mongo(d) for d in docs]
+
+
+async def get_own_department(did: str, cid: str) -> Department:
+    if not ObjectId.is_valid(did):
+        raise HTTPException(404, "Afdeling niet gevonden")
+    doc = await db.departments.find_one({"_id": ObjectId(did), "company_id": ObjectId(cid)})
+    if not doc:
+        raise HTTPException(404, "Afdeling niet gevonden")
+    return Department.from_mongo(doc)
+
+
+async def count_by(collection, cid: str, field: str) -> dict[str, int]:
+    rows = await db[collection].aggregate([
+        {"$match": {"company_id": ObjectId(cid)}},
+        {"$group": {"_id": f"${field}", "n": {"$sum": 1}}},
+    ]).to_list(1000)
+    return {str(r["_id"]): r["n"] for r in rows}
+
+
+@api.get("/departments", response_model=list[DepartmentOut])
+async def list_departments(user: CurrentUser = Depends(get_current_user)):
+    items = await count_by("checklist_items", user.company_id, "department_id")
+    staff = await count_by("staff", user.company_id, "department_id")
+    return [dept_out(d, items.get(d.id, 0), staff.get(d.id, 0)) for d in await company_departments(user.company_id)]
+
+
+@api.post("/departments", response_model=DepartmentOut)
+async def create_department(body: DepartmentIn, user: CurrentUser = Depends(get_current_user)):
+    check_icon(body.icon)
+    existing = await company_departments(user.company_id)
+    if len(existing) >= 20:
+        raise HTTPException(400, "Je kunt maximaal 20 afdelingen aanmaken")
+    if any(d.name.lower() == body.name.lower() for d in existing):
+        raise HTTPException(400, "Er bestaat al een afdeling met deze naam")
+    d = Department(
+        company_id=user.company_id, name=body.name, icon=body.icon or "clipboard-list",
+        color=len(existing) % PALETTE_SIZE, order=(max((x.order for x in existing), default=-1) + 1), created_at=now_iso(),
+    )
+    d.id = str((await db.departments.insert_one(d.to_mongo())).inserted_id)
+    return dept_out(d)
+
+
+@api.get("/departments/{dept_id}", response_model=DepartmentOut)
+async def get_department(dept_id: str, user: CurrentUser = Depends(get_current_user)):
+    d = await get_own_department(dept_id, user.company_id)
+    cid = ObjectId(user.company_id)
+    return dept_out(
+        d,
+        await db.checklist_items.count_documents({"company_id": cid, "department_id": ObjectId(d.id)}),
+        await db.staff.count_documents({"company_id": cid, "department_id": ObjectId(d.id)}),
+    )
+
+
+@api.patch("/departments/{dept_id}", response_model=DepartmentOut)
+async def update_department(dept_id: str, body: DepartmentPatch, user: CurrentUser = Depends(get_current_user)):
+    d = await get_own_department(dept_id, user.company_id)
+    check_icon(body.icon)
+    changes = body.model_dump(exclude_none=True)
+    if "note" in changes:
+        changes["note"] = changes["note"].strip()
+    if "name" in changes:
+        others = [x for x in await company_departments(user.company_id) if x.id != d.id]
+        if any(x.name.lower() == changes["name"].lower() for x in others):
+            raise HTTPException(400, "Er bestaat al een afdeling met deze naam")
+    if changes:
+        await db.departments.update_one({"_id": ObjectId(d.id), "company_id": ObjectId(user.company_id)}, {"$set": changes})
+    return await get_department(dept_id, user)
+
+
+@api.delete("/departments/{dept_id}")
+async def delete_department(dept_id: str, user: CurrentUser = Depends(get_current_user)):
+    d = await get_own_department(dept_id, user.company_id)
+    cid, did = ObjectId(user.company_id), ObjectId(d.id)
+    staff_count = await db.staff.count_documents({"company_id": cid, "department_id": did})
+    if staff_count:
+        word = "is nog 1 medewerker" if staff_count == 1 else f"zijn nog {staff_count} medewerkers"
+        raise HTTPException(
+            409,
+            f"Er {word} gekoppeld aan {d.name}. Verplaats ze eerst naar een andere afdeling (via hun profiel) of verwijder ze.",
+        )
+    item_ids = [i["_id"] for i in await db.checklist_items.find({"company_id": cid, "department_id": did}, {"_id": 1}).to_list(1000)]
+    if item_ids:
+        await db.signoffs.delete_many({"company_id": cid, "item_id": {"$in": item_ids}})
+    await db.checklist_items.delete_many({"company_id": cid, "department_id": did})
+    await db.departments.delete_one({"_id": did, "company_id": cid})
+    return {"ok": True}
+
+
+# ---------- Checklist items ----------
+class ItemIn(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+
+    @field_validator("title")
+    @classmethod
+    def strip_title(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Omschrijving is verplicht")
+        return v
+
+
+class ItemOrderIn(BaseModel):
+    item_ids: list[str]
+
+
+class ChecklistItemOut(BaseModel):
+    id: str
+    department_id: str
+    title: str
+    order: int
+
+
+def item_out(i: ChecklistItem) -> ChecklistItemOut:
+    return ChecklistItemOut(id=i.id, department_id=i.department_id, title=i.title, order=i.order)
+
+
+async def department_items(cid: str, did: str) -> list[ChecklistItem]:
+    docs = await db.checklist_items.find({"company_id": ObjectId(cid), "department_id": ObjectId(did)}).sort("order", 1).to_list(1000)
+    return [ChecklistItem.from_mongo(d) for d in docs]
+
+
+async def get_own_item(item_id: str, cid: str) -> ChecklistItem:
+    if not ObjectId.is_valid(item_id):
+        raise HTTPException(404, "Taak niet gevonden")
+    doc = await db.checklist_items.find_one({"_id": ObjectId(item_id), "company_id": ObjectId(cid)})
+    if not doc:
+        raise HTTPException(404, "Taak niet gevonden")
+    return ChecklistItem.from_mongo(doc)
+
+
+@api.get("/departments/{dept_id}/items", response_model=list[ChecklistItemOut])
+async def list_items(dept_id: str, user: CurrentUser = Depends(get_current_user)):
+    d = await get_own_department(dept_id, user.company_id)
+    return [item_out(i) for i in await department_items(user.company_id, d.id)]
+
+
+@api.post("/departments/{dept_id}/items", response_model=ChecklistItemOut)
+async def create_item(dept_id: str, body: ItemIn, user: CurrentUser = Depends(get_current_user)):
+    d = await get_own_department(dept_id, user.company_id)
+    items = await department_items(user.company_id, d.id)
+    if len(items) >= 200:
+        raise HTTPException(400, "Maximaal 200 taken per afdeling")
+    i = ChecklistItem(company_id=user.company_id, department_id=d.id, title=body.title, order=(max((x.order for x in items), default=-1) + 1))
+    i.id = str((await db.checklist_items.insert_one(i.to_mongo())).inserted_id)
+    return item_out(i)
+
+
+@api.patch("/items/{item_id}", response_model=ChecklistItemOut)
+async def update_item(item_id: str, body: ItemIn, user: CurrentUser = Depends(get_current_user)):
+    i = await get_own_item(item_id, user.company_id)
+    await db.checklist_items.update_one({"_id": ObjectId(i.id), "company_id": ObjectId(user.company_id)}, {"$set": {"title": body.title}})
+    i.title = body.title
+    return item_out(i)
+
+
+@api.delete("/items/{item_id}")
+async def delete_item(item_id: str, user: CurrentUser = Depends(get_current_user)):
+    i = await get_own_item(item_id, user.company_id)
+    cid = ObjectId(user.company_id)
+    await db.signoffs.delete_many({"company_id": cid, "item_id": ObjectId(i.id)})
+    await db.checklist_items.delete_one({"_id": ObjectId(i.id), "company_id": cid})
+    return {"ok": True}
+
+
+@api.put("/departments/{dept_id}/items/order", response_model=list[ChecklistItemOut])
+async def reorder_items(dept_id: str, body: ItemOrderIn, user: CurrentUser = Depends(get_current_user)):
+    d = await get_own_department(dept_id, user.company_id)
+    items = await department_items(user.company_id, d.id)
+    if sorted(body.item_ids) != sorted(i.id for i in items):
+        raise HTTPException(400, "De volgorde komt niet overeen met de taken van deze afdeling")
+    cid = ObjectId(user.company_id)
+    for pos, iid in enumerate(body.item_ids):
+        await db.checklist_items.update_one({"_id": ObjectId(iid), "company_id": cid}, {"$set": {"order": pos}})
+    return [item_out(i) for i in await department_items(user.company_id, d.id)]
+
+
+# ---------- Staff ----------
+class StaffIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    department_id: str
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Naam is verplicht")
+        return v
+
+
+class StaffPatch(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    department_id: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if not v:
+            raise ValueError("Naam is verplicht")
+        return v
+
+
 class StaffOut(BaseModel):
     id: str
     name: str
-    department: Department
+    department_id: str
     created_at: str
     completed: int
     total: int
@@ -304,6 +550,7 @@ class StaffItemOut(BaseModel):
 
 
 class StaffDetailOut(StaffOut):
+    department: DepartmentOut
     items: list[StaffItemOut]
 
 
@@ -316,9 +563,9 @@ def pct(done: int, total: int) -> int:
 
 
 async def item_ids_by_dept(cid: str) -> dict[str, set[str]]:
-    result: dict[str, set[str]] = {"keuken": set(), "bediening": set()}
-    for i in await company_items(cid):
-        result[i.department].add(i.id)
+    result: dict[str, set[str]] = {d.id: set() for d in await company_departments(cid)}
+    for doc in await db.checklist_items.find({"company_id": ObjectId(cid)}, {"_id": 1, "department_id": 1}).to_list(10000):
+        result.setdefault(str(doc["department_id"]), set()).add(str(doc["_id"]))
     return result
 
 
@@ -331,9 +578,9 @@ async def staff_list_out(cid: str) -> list[StaffOut]:
         done_by_staff.setdefault(s.staff_id, set()).add(s.item_id)
     out = []
     for s in staff:
-        valid = ids_by_dept[s.department]
+        valid = ids_by_dept.get(s.department_id, set())
         done = len(done_by_staff.get(s.id, set()) & valid)
-        out.append(StaffOut(id=s.id, name=s.name, department=s.department, created_at=s.created_at, completed=done, total=len(valid), percent=pct(done, len(valid))))
+        out.append(StaffOut(id=s.id, name=s.name, department_id=s.department_id, created_at=s.created_at, completed=done, total=len(valid), percent=pct(done, len(valid))))
     return out
 
 
@@ -347,7 +594,8 @@ async def get_own_staff(staff_id: str, cid: str) -> Staff:
 
 
 async def staff_detail_out(s: Staff, cid: str) -> StaffDetailOut:
-    items = await company_items(cid, s.department)
+    dept = await get_own_department(s.department_id, cid)
+    items = await department_items(cid, dept.id)
     signoffs = {
         so.item_id: so
         for so in (Signoff.from_mongo(d) for d in await db.signoffs.find({"company_id": ObjectId(cid), "staff_id": ObjectId(s.id)}).to_list(1000))
@@ -361,7 +609,12 @@ async def staff_detail_out(s: Staff, cid: str) -> StaffDetailOut:
         for i in items
     ]
     done = sum(1 for i in out_items if i.signed_off)
-    return StaffDetailOut(id=s.id, name=s.name, department=s.department, created_at=s.created_at, completed=done, total=len(items), percent=pct(done, len(items)), items=out_items)
+    return StaffDetailOut(
+        id=s.id, name=s.name, department_id=s.department_id, created_at=s.created_at, completed=done, total=len(items),
+        percent=pct(done, len(items)),
+        department=dept_out(dept, len(items), await db.staff.count_documents({"company_id": ObjectId(cid), "department_id": ObjectId(dept.id)})),
+        items=out_items,
+    )
 
 
 @api.get("/staff", response_model=list[StaffOut])
@@ -371,15 +624,29 @@ async def list_staff(user: CurrentUser = Depends(get_current_user)):
 
 @api.post("/staff", response_model=StaffOut)
 async def create_staff(body: StaffIn, user: CurrentUser = Depends(get_current_user)):
-    s = Staff(company_id=user.company_id, name=body.name, department=body.department, created_at=now_iso())
+    d = await get_own_department(body.department_id, user.company_id)
+    s = Staff(company_id=user.company_id, name=body.name, department_id=d.id, created_at=now_iso())
     s.id = str((await db.staff.insert_one(s.to_mongo())).inserted_id)
-    total = len((await item_ids_by_dept(user.company_id))[s.department])
-    return StaffOut(id=s.id, name=s.name, department=s.department, created_at=s.created_at, completed=0, total=total, percent=0)
+    total = len((await item_ids_by_dept(user.company_id)).get(d.id, set()))
+    return StaffOut(id=s.id, name=s.name, department_id=d.id, created_at=s.created_at, completed=0, total=total, percent=0)
 
 
 @api.get("/staff/{staff_id}", response_model=StaffDetailOut)
 async def get_staff(staff_id: str, user: CurrentUser = Depends(get_current_user)):
     return await staff_detail_out(await get_own_staff(staff_id, user.company_id), user.company_id)
+
+
+@api.patch("/staff/{staff_id}", response_model=StaffDetailOut)
+async def update_staff(staff_id: str, body: StaffPatch, user: CurrentUser = Depends(get_current_user)):
+    s = await get_own_staff(staff_id, user.company_id)
+    changes: dict = {}
+    if body.name is not None:
+        changes["name"] = body.name
+    if body.department_id is not None:
+        changes["department_id"] = ObjectId((await get_own_department(body.department_id, user.company_id)).id)
+    if changes:
+        await db.staff.update_one({"_id": ObjectId(s.id), "company_id": ObjectId(user.company_id)}, {"$set": changes})
+    return await get_staff(staff_id, user)
 
 
 @api.delete("/staff/{staff_id}")
@@ -394,8 +661,10 @@ async def delete_staff(staff_id: str, user: CurrentUser = Depends(get_current_us
 async def toggle_item(staff_id: str, item_id: str, body: ToggleIn, user: CurrentUser = Depends(get_current_user)):
     s = await get_own_staff(staff_id, user.company_id)
     cid = ObjectId(user.company_id)
-    if not ObjectId.is_valid(item_id) or not await db.checklist_items.find_one({"_id": ObjectId(item_id), "company_id": cid, "department": s.department}):
-        raise HTTPException(404, "Checklistonderdeel niet gevonden")
+    if not ObjectId.is_valid(item_id) or not await db.checklist_items.find_one(
+        {"_id": ObjectId(item_id), "company_id": cid, "department_id": ObjectId(s.department_id)}
+    ):
+        raise HTTPException(404, "Taak niet gevonden")
     key = {"company_id": cid, "staff_id": ObjectId(s.id), "item_id": ObjectId(item_id)}
     if body.checked:
         so = Signoff(company_id=user.company_id, staff_id=s.id, item_id=item_id, signed_at=now_iso(), signed_by=user.email)
@@ -407,7 +676,12 @@ async def toggle_item(staff_id: str, item_id: str, body: ToggleIn, user: Current
 
 # ---------- Overview ----------
 class DeptStats(BaseModel):
+    id: str
+    name: str
+    icon: str
+    color: int
     staff_count: int
+    item_count: int
     percent: int
     completed_staff: int
 
@@ -416,26 +690,110 @@ class OverviewOut(BaseModel):
     company_name: str
     total_staff: int
     overall_percent: int
-    keuken: DeptStats
-    bediening: DeptStats
+    departments: list[DeptStats]
 
 
 @api.get("/overview", response_model=OverviewOut)
 async def overview(user: CurrentUser = Depends(get_current_user)):
     staff = await staff_list_out(user.company_id)
-
-    def stats(rows: list[StaffOut]) -> DeptStats:
-        done = sum(r.completed for r in rows)
-        total = sum(r.total for r in rows)
-        return DeptStats(staff_count=len(rows), percent=pct(done, total), completed_staff=sum(1 for r in rows if r.total and r.completed == r.total))
-
+    ids_by_dept = await item_ids_by_dept(user.company_id)
+    depts = []
+    for d in await company_departments(user.company_id):
+        rows = [r for r in staff if r.department_id == d.id]
+        done, total = sum(r.completed for r in rows), sum(r.total for r in rows)
+        depts.append(DeptStats(
+            id=d.id, name=d.name, icon=d.icon, color=d.color, staff_count=len(rows), item_count=len(ids_by_dept.get(d.id, set())),
+            percent=pct(done, total), completed_staff=sum(1 for r in rows if r.total and r.completed == r.total),
+        ))
     return OverviewOut(
         company_name=user.company_name,
         total_staff=len(staff),
         overall_percent=pct(sum(r.completed for r in staff), sum(r.total for r in staff)),
-        keuken=stats([r for r in staff if r.department == "keuken"]),
-        bediening=stats([r for r in staff if r.department == "bediening"]),
+        departments=depts,
     )
+
+
+# ---------- Settings: background photo ----------
+IMAGE_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+
+class SettingsOut(BaseModel):
+    company_name: str
+    email: str
+    background_url: Optional[str] = None
+
+
+async def settings_out(user: CurrentUser) -> SettingsOut:
+    company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
+    url = f"/api/files/{company.background_path}" if company.background_path else None
+    return SettingsOut(company_name=company.name, email=user.email, background_url=url)
+
+
+@api.get("/settings", response_model=SettingsOut)
+async def get_settings(user: CurrentUser = Depends(get_current_user)):
+    return await settings_out(user)
+
+
+@api.post("/settings/background", response_model=SettingsOut)
+async def upload_background(file: UploadFile = File(...), user: CurrentUser = Depends(get_current_user)):
+    content_type = (file.content_type or "").lower()
+    if content_type not in IMAGE_TYPES:
+        raise HTTPException(415, "Kies een foto (JPG, PNG of WEBP)")
+    data = await file.read()
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "De foto is te groot (maximaal 10 MB)")
+    path = f"{APP_NAME}/backgrounds/{user.company_id}/{uuid.uuid4()}.{IMAGE_TYPES[content_type]}"
+    try:
+        result = await run_in_threadpool(put_object, path, data, content_type)
+    except requests.HTTPError as exc:
+        code = exc.response.status_code if exc.response is not None else 0
+        logging.getLogger(__name__).error("background upload failed: %s", code)
+        if code == 402:
+            raise HTTPException(402, "Opslag is tijdelijk niet beschikbaar. Probeer het later opnieuw.")
+        raise HTTPException(502, "Uploaden mislukt. Probeer het later opnieuw.")
+    except Exception as exc:
+        logging.getLogger(__name__).error("background upload failed: %s", type(exc).__name__)
+        raise HTTPException(502, "Uploaden mislukt. Probeer het later opnieuw.")
+    rec = FileRecord(
+        company_id=user.company_id, storage_path=result["path"], original_filename=file.filename or "achtergrond",
+        content_type=content_type, size=result.get("size", len(data)), created_at=now_iso(),
+    )
+    await db.files.insert_one(rec.to_mongo())
+    cid = ObjectId(user.company_id)
+    old = await db.companies.find_one({"_id": cid}, {"background_path": 1})
+    if old and old.get("background_path"):
+        await db.files.update_one({"company_id": cid, "storage_path": old["background_path"]}, {"$set": {"is_deleted": True}})
+    await db.companies.update_one({"_id": cid}, {"$set": {"background_path": result["path"]}})
+    return await settings_out(user)
+
+
+@api.delete("/settings/background", response_model=SettingsOut)
+async def remove_background(user: CurrentUser = Depends(get_current_user)):
+    cid = ObjectId(user.company_id)
+    old = await db.companies.find_one({"_id": cid}, {"background_path": 1})
+    if old and old.get("background_path"):
+        await db.files.update_one({"company_id": cid, "storage_path": old["background_path"]}, {"$set": {"is_deleted": True}})
+    await db.companies.update_one({"_id": cid}, {"$set": {"background_path": None}})
+    return await settings_out(user)
+
+
+# expo-image on web renders a plain <img> that cannot send headers, so also accept ?auth=<token>.
+@api.get("/files/{path:path}")
+async def download_file(path: str, auth: Optional[str] = Query(None), creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)):
+    token = creds.credentials if creds else auth
+    if not token:
+        raise HTTPException(401, "Niet ingelogd")
+    user = await user_from_token(token)
+    doc = await db.files.find_one({"storage_path": path, "company_id": ObjectId(user.company_id), "is_deleted": False})
+    if not doc:
+        raise HTTPException(404, "Bestand niet gevonden")
+    rec = FileRecord.from_mongo(doc)
+    try:
+        data, _ = await run_in_threadpool(get_object, path)
+    except Exception:
+        raise HTTPException(502, "Bestand kon niet worden geladen")
+    return Response(content=data, media_type=rec.content_type, headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
 app.include_router(api)
@@ -445,6 +803,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(level
 
 @app.on_event("startup")
 async def start_index_build():
+    await migrate_legacy_departments()
     app.state.index_task = asyncio.create_task(ensure_indexes())
 
 

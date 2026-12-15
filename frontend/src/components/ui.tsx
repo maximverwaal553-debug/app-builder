@@ -14,7 +14,6 @@ import {
 } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 
-import { Department, DEPARTMENT_LABEL } from "@/src/api";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
 
 export const Icon = Lucide;
@@ -199,9 +198,23 @@ export function ProgressBar({
   );
 }
 
-export function DeptBadge({ department, testID }: { department: Department; testID?: string }) {
+type DeptLike = { name: string; icon: string; color: number };
+
+export function useDeptColors(colorIndex: number) {
   const { colors } = useTheme();
-  const isK = department === "keuken";
+  const palette = [
+    { fg: colors.keuken, tint: colors.keukenTint },
+    { fg: colors.bediening, tint: colors.bedieningTint },
+    { fg: colors.dept2, tint: colors.dept2Tint },
+    { fg: colors.dept3, tint: colors.dept3Tint },
+    { fg: colors.dept4, tint: colors.dept4Tint },
+    { fg: colors.dept5, tint: colors.dept5Tint },
+  ];
+  return palette[((colorIndex % palette.length) + palette.length) % palette.length];
+}
+
+export function DeptBadge({ department, testID }: { department: DeptLike; testID?: string }) {
+  const c = useDeptColors(department.color);
   return (
     <View
       testID={testID}
@@ -213,13 +226,22 @@ export function DeptBadge({ department, testID }: { department: Department; test
         paddingHorizontal: space.sm,
         paddingVertical: 2,
         borderRadius: radius.pill,
-        backgroundColor: isK ? colors.keukenTint : colors.bedieningTint,
+        backgroundColor: c.tint,
       }}
     >
-      <Icon name={isK ? "chef-hat" : "concierge-bell"} size={13} color={isK ? colors.onKeukenTint : colors.onBedieningTint} />
-      <T variant="caption" style={{ color: isK ? colors.onKeukenTint : colors.onBedieningTint, fontFamily: fonts.semibold }}>
-        {DEPARTMENT_LABEL[department]}
+      <Icon name={department.icon as IconName} size={13} color={c.fg} />
+      <T variant="caption" style={{ color: c.fg, fontFamily: fonts.semibold }} numberOfLines={1}>
+        {department.name}
       </T>
+    </View>
+  );
+}
+
+export function DeptIcon({ department, size = 48 }: { department: DeptLike; size?: number }) {
+  const c = useDeptColors(department.color);
+  return (
+    <View style={{ width: size, height: size, borderRadius: radius.md, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
+      <Icon name={department.icon as IconName} size={Math.round(size / 2)} color={c.fg} />
     </View>
   );
 }

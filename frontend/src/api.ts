@@ -1,13 +1,22 @@
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL;
 
-export type Department = "keuken" | "bediening";
-
 export type User = { id: string; email: string; company_id: string; company_name: string };
 export type AuthResponse = { token: string; user: User };
+export type Department = {
+  id: string;
+  name: string;
+  note: string;
+  icon: string;
+  color: number;
+  order: number;
+  item_count: number;
+  staff_count: number;
+};
+export type ChecklistItem = { id: string; department_id: string; title: string; order: number };
 export type StaffMember = {
   id: string;
   name: string;
-  department: Department;
+  department_id: string;
   created_at: string;
   completed: number;
   total: number;
@@ -21,17 +30,19 @@ export type StaffItem = {
   signed_at: string | null;
   signed_by: string | null;
 };
-export type StaffDetail = StaffMember & { items: StaffItem[] };
-export type DeptStats = { staff_count: number; percent: number; completed_staff: number };
-export type Overview = {
-  company_name: string;
-  total_staff: number;
-  overall_percent: number;
-  keuken: DeptStats;
-  bediening: DeptStats;
+export type StaffDetail = StaffMember & { department: Department; items: StaffItem[] };
+export type DeptStats = {
+  id: string;
+  name: string;
+  icon: string;
+  color: number;
+  staff_count: number;
+  item_count: number;
+  percent: number;
+  completed_staff: number;
 };
-
-export const DEPARTMENT_LABEL: Record<Department, string> = { keuken: "Keuken", bediening: "Bediening" };
+export type Overview = { company_name: string; total_staff: number; overall_percent: number; departments: DeptStats[] };
+export type Settings = { company_name: string; email: string; background_url: string | null };
 
 export class ApiError extends Error {
   status: number;
@@ -46,6 +57,15 @@ let onUnauthorized: (() => void) | null = null;
 
 export function setAuthToken(token: string | null) {
   authToken = token;
+}
+export function getAuthToken() {
+  return authToken;
+}
+export const BACKEND_URL = BASE;
+
+// Authenticated file URL (token in query: expo-image on web renders an <img> that cannot send headers).
+export function fileUrl(path: string) {
+  return `${BASE}${path}?auth=${encodeURIComponent(authToken ?? "")}`;
 }
 export function setUnauthorizedHandler(fn: (() => void) | null) {
   onUnauthorized = fn;

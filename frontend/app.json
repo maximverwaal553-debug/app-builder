@@ -9,7 +9,10 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.appbuilder.h6hcgd"
+      "bundleIdentifier": "com.emergent.appbuilder.h6hcgd",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Kies een foto van je zaak als achtergrond"
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -39,7 +42,15 @@
       "expo-secure-store",
       "expo-web-browser",
       "expo-status-bar",
-      "@react-native-vector-icons/lucide"
+      "@react-native-vector-icons/lucide",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Kies een foto van je zaak als achtergrond",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

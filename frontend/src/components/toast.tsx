@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useRef, useState } from "react";
 import { View } from "react-native";
-import Animated, { FadeInUp, FadeOutUp } from "react-native-reanimated";
+import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Icon, T } from "@/src/components/ui";
@@ -28,11 +28,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastContext.Provider value={show}>
       {children}
       {toast ? (
-        <View pointerEvents="none" style={[styles.host, { top: insets.top + space.sm }]}>
+        <View pointerEvents="none" style={[styles.host, { bottom: insets.bottom + 72 }]}>
           <Animated.View
             key={toast.id}
-            entering={FadeInUp}
-            exiting={FadeOutUp}
+            entering={FadeInDown}
+            exiting={FadeOutDown}
             testID="toast-message"
             accessibilityLiveRegion="polite"
             accessibilityRole="alert"

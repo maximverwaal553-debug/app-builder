@@ -36,6 +36,17 @@ const light = {
   onBediening: "#FFFFFF",
   bedieningTint: "#F6E7DD",
   onBedieningTint: "#8A3F20",
+  // Extra department accents (cycled by department.color index 2..5)
+  dept2: "#2F5D7C",
+  dept2Tint: "#E3EDF4",
+  dept3: "#7A5A0E",
+  dept3Tint: "#F5EDD8",
+  dept4: "#6B3F6E",
+  dept4Tint: "#F1E6F1",
+  dept5: "#2F6B64",
+  dept5Tint: "#E0F0EE",
+  // Readability veil over a company background photo
+  backgroundVeil: "rgba(247,245,241,0.88)",
 
   success: "#1F7A3F",
   onSuccess: "#FFFFFF",

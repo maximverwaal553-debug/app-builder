@@ -1,0 +1,38 @@
+{
+  "summary": "Phase 2 tested end to end. Backend: rewrote /app/backend/tests/test_horeca_api.py for the new department_id model. 8/8 pytest tests pass: new company gets empty Keuken+Bediening; department CRUD (duplicate 400, bad icon 422, 409 with Dutch message when staff assigned); item CRUD and reorder (non-permutation 400); percent drops when an item is added and signoffs go when an item is deleted; staff move; overview departments[]; background upload/download/replace/remove through object storage (415 for PDF, 401 without auth, 404 for another company's token, old file soft-deleted); full company isolation; legacy account still has 12+12 items. Frontend (390x844 web): register -> empty lists + overview-setup-checklist CTA; add department Bar (wine) -> /afdeling/{id}; empty state text; add 3 items, edit, move down, delete with confirmation, note, rename; all of it persists after reload. Personeel filter chips and the add-staff picker include the custom department; staff detail shows the note and items and toggling gives 50%; moving to empty Keuken shows staff-detail-empty and hides the note. Delete-blocked sheet appears when staff are assigned, and confirm-delete works when none are. Overview shows the custom dept card. Settings: photo upload via the web file chooser -> 'Eigen foto', background with veil on all tabs, persists after reload and re-login; remove -> 'Standaard'; logout works. No storage key in the bundle or responses. Native build upload/display NOT tested (web preview only). No deprecated Expo packages found.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/staff/{id}", "issue": "Embedded department.staff_count is always 0 (staff_detail_out calls dept_out(dept, len(items)) without staff count). server.py:614"},
+      {"endpoint": "POST /api/settings/background", "issue": "Reads the whole upload into memory before the 10 MB check (no streaming cap). Acceptable for now."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "afdeling/[id] delete department", "issue": "After a successful delete, refreshAll() (qc.invalidateQueries() with no key) refetches the deleted department and its items while the screen is still mounted, so 2 x 404 show in the console before router.back(). The error state may flash briefly.", "testID": "department-delete-button", "priority": "low"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Department / staff detail", "issues": ["Success toast sits over the header back button ('Checklijst' / 'Personeel') for a few seconds, so the back button is briefly covered"]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_horeca_api.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "Optional: in afdeling/[id].tsx removeDept.onSuccess, navigate back before invalidating, or skip the deleted dept keys, so the deleted department is not refetched (404s)",
+    "Optional: pass staff_count into dept_out in staff_detail_out (server.py:614)",
+    "Verify background photo upload/display on a native build (Expo Go/device). Only the web preview was tested."
+  ],
+  "critical_code_review_comments": [
+    "Company scoping is applied consistently on every query (company_id in all filters); file download also filters by company_id and is_deleted",
+    "Reorder validation (sorted equality) correctly rejects missing, extra and duplicate ids",
+    "Migration is idempotent (skips companies that already have departments)"
+  ],
+  "updated_files": ["/app/backend/tests/test_horeca_api.py (rewritten for phase 2)"],
+  "success_rate": {"backend": "100% (8/8)", "frontend": "100% of tested flows (web preview)"},
+  "seed_data_creation": "Registered TEST_ accounts test_*@example.com (via pytest) and test_ui31654@example.com / Test1234! (UI run; company TEST_UI Bistro, 1 staff TEST_Sanne in Bediening). No delete-account endpoint, so these remain. Legacy account was not modified. Note: legacy account currently shows 0 staff, from earlier iterations' cleanup, not this run.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login switch link testID is login-screen-switch-link. Wait ~900ms after opening bottom sheets (slide animation) before interacting. The tests import from tests.conftest import api_url. Department IDs differ per company, so read them via GET /api/departments.",
+  "rca_of_issue": ""
+}

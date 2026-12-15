@@ -5,21 +5,18 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, SectionList, 
 import Animated, { FadeIn } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, Department, DEPARTMENT_LABEL, StaffMember } from "@/src/api";
+import { api, Department, StaffMember } from "@/src/api";
 import { useAuth } from "@/src/auth";
 import { AddStaffSheet } from "@/src/components/add-staff-sheet";
+import { ScreenBackground } from "@/src/components/screen-background";
 import { ConfirmSheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
-import { Button, DeptBadge, ErrorState, Icon, initials, ProgressBar, T } from "@/src/components/ui";
+import { Button, DeptBadge, ErrorState, Icon, initials, ProgressBar, T, useDeptColors } from "@/src/components/ui";
+import { useDepartments } from "@/src/departments";
 import { NATIVE_TAB_BAR_HEIGHT, USE_NATIVE_TABS } from "@/src/platform";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
 
-type Filter = "alle" | Department;
-const FILTERS: { key: Filter; label: string }[] = [
-  { key: "alle", label: "Alle" },
-  { key: "keuken", label: "Keuken" },
-  { key: "bediening", label: "Bediening" },
-];
+type Filter = "alle" | string; // "alle" or a department id
 
 export default function StaffListScreen() {
   const styles = useStyles();
@@ -35,19 +32,23 @@ export default function StaffListScreen() {
   const [toDelete, setToDelete] = useState<StaffMember | null>(null);
 
   useEffect(() => {
-    if (params.afdeling === "keuken" || params.afdeling === "bediening") setFilter(params.afdeling);
+    if (params.afdeling) setFilter(params.afdeling);
     if (params.nieuw === "1") setAdding(true);
     if (params.afdeling || params.nieuw) router.setParams({ afdeling: undefined, nieuw: undefined });
   }, [params.afdeling, params.nieuw, router]);
 
   const { user } = useAuth();
   const q = useQuery({ queryKey: ["staff"], queryFn: () => api<StaffMember[]>("/staff"), enabled: !!user });
+  const { departments, byId } = useDepartments();
+  const filters = useMemo(() => [{ key: "alle", label: "Alle" }, ...departments.map((d) => ({ key: d.id, label: d.name }))], [departments]);
+  useEffect(() => {
+    if (filter !== "alle" && departments.length && !byId[filter]) setFilter("alle");
+  }, [filter, departments, byId]);
 
   const del = useMutation({
     mutationFn: (s: StaffMember) => api(`/staff/${s.id}`, { method: "DELETE" }),
     onSuccess: (_, s) => {
-      qc.invalidateQueries({ queryKey: ["staff"] });
-      qc.invalidateQueries({ queryKey: ["overview"] });
+      qc.invalidateQueries();
       toast(`${s.name} is verwijderd`);
       setToDelete(null);
     },
@@ -57,17 +58,17 @@ export default function StaffListScreen() {
   const sections = useMemo(() => {
     const term = search.trim().toLowerCase();
     const rows = (q.data ?? []).filter((s) => !term || s.name.toLowerCase().includes(term));
-    return (["keuken", "bediening"] as Department[])
-      .filter((d) => filter === "alle" || filter === d)
-      .map((d) => ({ key: d, title: DEPARTMENT_LABEL[d], data: rows.filter((s) => s.department === d) }))
+    return departments
+      .filter((d) => filter === "alle" || filter === d.id)
+      .map((d) => ({ key: d.id, title: d.name, data: rows.filter((s) => s.department_id === d.id) }))
       .filter((s) => s.data.length > 0 || filter !== "alle");
-  }, [q.data, filter, search]);
+  }, [q.data, filter, search, departments]);
 
   const total = sections.reduce((n, s) => n + s.data.length, 0);
   const tabOffset = USE_NATIVE_TABS ? insets.bottom + NATIVE_TAB_BAR_HEIGHT : 0;
 
   return (
-    <View style={styles.root} testID="staff-list-screen">
+    <ScreenBackground testID="staff-list-screen">
       <View style={[styles.header, { paddingTop: insets.top + space.md }]}>
         <View style={styles.titleRow}>
           <T variant="title" accessibilityRole="header">
@@ -97,7 +98,7 @@ export default function StaffListScreen() {
           ) : null}
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={styles.chipRowContent}>
-          {FILTERS.map((f) => {
+          {filters.map((f) => {
             const active = f.key === filter;
             return (
               <Pressable
@@ -138,7 +139,7 @@ export default function StaffListScreen() {
             ) : undefined
           }
           renderItem={({ item }) => (
-            <StaffCard staff={item} onPress={() => router.push(`/staff/${item.id}`)} onDelete={() => setToDelete(item)} />
+            <StaffCard staff={item} department={byId[item.department_id]} onPress={() => router.push(`/staff/${item.id}`)} onDelete={() => setToDelete(item)} />
           )}
           ListFooterComponent={
             total === 0 ? (
@@ -170,7 +171,12 @@ export default function StaffListScreen() {
         <T style={styles.fabText}>Toevoegen</T>
       </Pressable>
 
-      <AddStaffSheet visible={adding} onClose={() => setAdding(false)} initialDepartment={filter === "alle" ? undefined : filter} />
+      <AddStaffSheet
+        visible={adding}
+        onClose={() => setAdding(false)}
+        initialDepartmentId={filter === "alle" ? undefined : filter}
+        onManageDepartments={() => router.push("/(tabs)/checklijst")}
+      />
       <ConfirmSheet
         visible={!!toDelete}
         title="Medewerker verwijderen?"
@@ -180,33 +186,43 @@ export default function StaffListScreen() {
         onClose={() => setToDelete(null)}
         onConfirm={() => toDelete && del.mutate(toDelete)}
       />
-    </View>
+    </ScreenBackground>
   );
 }
 
-function StaffCard({ staff, onPress, onDelete }: { staff: StaffMember; onPress: () => void; onDelete: () => void }) {
+function StaffCard({
+  staff,
+  department,
+  onPress,
+  onDelete,
+}: {
+  staff: StaffMember;
+  department?: Department;
+  onPress: () => void;
+  onDelete: () => void;
+}) {
   const styles = useStyles();
   const { colors } = useTheme();
-  const isK = staff.department === "keuken";
-  const accent = isK ? colors.keuken : colors.bediening;
+  const dc = useDeptColors(department?.color ?? 0);
+  const accent = dc.fg;
   return (
     <Animated.View entering={FadeIn.duration(250)}>
       <Pressable
         testID={`staff-card-${staff.id}`}
         accessibilityRole="button"
-        accessibilityLabel={`${staff.name}, ${DEPARTMENT_LABEL[staff.department]}, ${staff.percent} procent, ${staff.completed} van ${staff.total} onderdelen afgetekend`}
+        accessibilityLabel={`${staff.name}, ${department?.name ?? ""}, ${staff.percent} procent, ${staff.completed} van ${staff.total} onderdelen afgetekend`}
         onPress={onPress}
         style={({ pressed }) => [styles.card, pressed && { opacity: 0.92, transform: [{ scale: 0.99 }] }]}
       >
         <View style={[styles.cardTop, { paddingRight: 44 }]}>
-          <View style={[styles.avatar, { backgroundColor: isK ? colors.keukenTint : colors.bedieningTint }]}>
-            <T style={[styles.avatarText, { color: isK ? colors.onKeukenTint : colors.onBedieningTint }]}>{initials(staff.name)}</T>
+          <View style={[styles.avatar, { backgroundColor: dc.tint }]}>
+            <T style={[styles.avatarText, { color: dc.fg }]}>{initials(staff.name)}</T>
           </View>
           <View style={{ flex: 1, gap: space.xs }}>
             <T variant="bodyStrong" numberOfLines={2}>
               {staff.name}
             </T>
-            <DeptBadge department={staff.department} />
+            {department ? <DeptBadge department={department} /> : null}
           </View>
           <T style={[styles.pct, { color: accent }]} testID={`staff-card-percent-${staff.id}`}>
             {staff.percent}%
@@ -234,7 +250,6 @@ const useStyles = makeStyles((c) => ({
   root: { flex: 1, backgroundColor: c.surface },
   header: {
     paddingHorizontal: space.xl,
-    backgroundColor: c.surface,
     borderBottomWidth: 1,
     borderBottomColor: c.divider,
     gap: space.md,
