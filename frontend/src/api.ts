@@ -21,6 +21,7 @@ export type StaffMember = {
   completed: number;
   total: number;
   percent: number;
+  completed_at: string | null;
 };
 export type StaffItem = {
   id: string;

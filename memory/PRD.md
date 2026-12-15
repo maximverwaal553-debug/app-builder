@@ -26,9 +26,17 @@ Expo mobile app (FastAPI + MongoDB + Expo/React Native), Dutch UI. A horeca mana
   - Department delete blocked (409 + explanatory sheet) while staff are assigned; staff can be moved via "Afdeling wijzigen" on staff detail
   - Dynamic departments everywhere: add-staff picker, Personeel filter chips/sections, Overzicht cards, staff detail checklist + note
   - Instellingen tab: company info, own background photo (Emergent Object Storage, compressed on device, light veil for readability, remove → default), logout
-- Phase 3 – Pushmeldingen (reminders): NOT STARTED
-- Phase 4 – Afwerking & App Store-klaar (icon/splash, settings, account incl. account deletion): NOT STARTED
+- Phase 4 – App Store-klaar: DONE (2026-12-15)
+  - Account verwijderen (Instellingen, password confirmation) → purges company, users, staff, departments, items, sign-offs, resets; background file records soft-deleted (storage has no delete API, objects become unreachable)
+  - Wachtwoord vergeten: 6-digit code (bcrypt-hashed, 15 min, 5 attempts, 1 mail/min) via Emergent managed email (Resend); generic response never reveals if email exists; reset logs in directly
+  - Wachtwoord wijzigen in Instellingen; password change/reset invalidates old sessions (token_version)
+  - App icon, adaptive icon, splash (#284934), name "Horeca Checklijst", Dutch photo-permission text, ITSAppUsesNonExemptEncryption=false, buildNumber/versionCode; bundle id kept (Emergent-managed)
+- Certificaat bij afronding: DONE (2026-12-15)
+  - completed_at (last sign-off date) when 100%; staff page shows "Volledig opgeleid!" card + Certificaat button → A4 landscape PDF (expo-print) shared via share sheet (expo-sharing); web preview opens print dialog
+  - Disappears when % drops below 100; "Opgeleid" badge on Personeel cards
+- Phase 3 – Pushmeldingen (reminders): NOT STARTED (later)
 
 ## Backlog
-- P1: Account deletion + password reset (needed for App Store)
+- P1: Phase 3 push reminders
+- Cleanup script: backend/scripts/cleanup_test_accounts.py (keeps manager@dehaven.nl)
 - P2: Push reminders, app icon/splash, export progress (PDF) per medewerker

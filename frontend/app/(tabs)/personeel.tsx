@@ -222,7 +222,17 @@ function StaffCard({
             <T variant="bodyStrong" numberOfLines={2}>
               {staff.name}
             </T>
-            {department ? <DeptBadge department={department} /> : null}
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+              {department ? <DeptBadge department={department} /> : null}
+              {staff.completed_at ? (
+                <View style={styles.trained} testID={`staff-card-trained-${staff.id}`}>
+                  <Icon name="award" size={13} color={colors.onBrandPrimary} />
+                  <T variant="caption" style={styles.trainedText}>
+                    Opgeleid
+                  </T>
+                </View>
+              ) : null}
+            </View>
           </View>
           <T style={[styles.pct, { color: accent }]} testID={`staff-card-percent-${staff.id}`}>
             {staff.percent}%
@@ -248,6 +258,16 @@ function StaffCard({
 
 const useStyles = makeStyles((c) => ({
   root: { flex: 1, backgroundColor: c.surface },
+  trained: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    paddingHorizontal: space.sm,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    backgroundColor: c.brandPrimary,
+  },
+  trainedText: { color: c.onBrandPrimary, fontFamily: fonts.semibold },
   header: {
     paddingHorizontal: space.xl,
     borderBottomWidth: 1,

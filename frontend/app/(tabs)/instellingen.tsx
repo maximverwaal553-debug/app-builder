@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api, ApiError, BACKEND_URL, fileUrl, getAuthToken, Settings } from "@/src/api";
 import { useAuth } from "@/src/auth";
+import { ChangePasswordSheet, DeleteAccountSheet } from "@/src/components/account-sheets";
 import { ScreenBackground } from "@/src/components/screen-background";
 import { ConfirmSheet, Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
@@ -32,6 +33,8 @@ export default function SettingsScreen() {
   const [permSheet, setPermSheet] = useState<PermissionSheet>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [changePw, setChangePw] = useState(false);
+  const [deleteAccount, setDeleteAccount] = useState(false);
 
   const upload = useMutation({
     mutationFn: async (asset: ImagePicker.ImagePickerAsset) => {
@@ -156,8 +159,30 @@ export default function SettingsScreen() {
           ) : null}
         </View>
 
-        <Button title="Uitloggen" icon="log-out" variant="danger" onPress={() => setConfirmLogout(true)} testID="settings-logout-button" />
+        <View style={styles.card}>
+          <T variant="label" style={styles.cardTitle}>
+            Account
+          </T>
+          <Button
+            title="Wachtwoord wijzigen"
+            icon="key-round"
+            variant="secondary"
+            onPress={() => setChangePw(true)}
+            testID="settings-change-password-button"
+          />
+          <Button title="Uitloggen" icon="log-out" variant="secondary" onPress={() => setConfirmLogout(true)} testID="settings-logout-button" />
+          <Button
+            title="Account verwijderen"
+            icon="user-x"
+            variant="danger"
+            onPress={() => setDeleteAccount(true)}
+            testID="settings-delete-account-button"
+          />
+        </View>
       </ScrollView>
+
+      <ChangePasswordSheet visible={changePw} onClose={() => setChangePw(false)} />
+      <DeleteAccountSheet visible={deleteAccount} onClose={() => setDeleteAccount(false)} />
 
       <Sheet visible={permSheet === "explain"} onClose={() => setPermSheet(null)} title="Toegang tot je foto's" testID="photo-permission-sheet">
         <View style={{ gap: space.lg }}>

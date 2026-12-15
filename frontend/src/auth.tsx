@@ -12,6 +12,7 @@ type AuthState = {
   login: (email: string, password: string) => Promise<void>;
   register: (companyName: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  applyAuth: (res: AuthResponse) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -67,7 +68,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>{children}</AuthContext.Provider>
+    <AuthContext.Provider value={{ user, loading, login, register, logout, applyAuth: finish }}>{children}</AuthContext.Provider>
   );
 }
 

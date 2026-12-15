@@ -1,0 +1,36 @@
+{
+  "summary": "Iteration 4 covered forgot/reset password, change password, account deletion, the certificate and completed_at, plus a light regression. Backend: 22 of 22 pytest tests pass (14 new in test_account_security.py and 8 existing). Frontend: every requested flow works in the 390x844 web preview. Forgot password: the email is prefilled, the generic info message shows, a wrong code shows reset-form-error, the resend link goes back to the email step, and a correct code (written into Mongo) logs the user in. Change password: a wrong current password shows the error; success closes the sheet and the session survives a reload. Delete account: a wrong password shows an inline error; success goes to /login and logging in again fails. Certificate: ticking all tasks shows certificate-card and certificate-button; tapping it calls window.print once with no crash; the staff-card-trained badge shows at 100%; after a new task is added the card and badge disappear (67%). Regression: manager@dehaven.nl logs in and personeel, checklijst and instellingen render. Reset emails are sent; the logs show no send failures from this run. No deprecated Expo packages found.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/auth/forgot-password", "issue": "Timing side channel: for a known email the request runs bcrypt and a synchronous email HTTP call before responding, while an unknown email returns at once. Response time can therefore reveal whether an account exists. Fix: send the email in a BackgroundTask or asyncio.create_task, and/or do a dummy bcrypt for unknown emails."},
+      {"endpoint": "POST /api/auth/forgot-password + reset-password", "issue": "There is only a per-account 60s rate limit and no per-IP limit. Each new code allows 5 guesses, so roughly 7200 guesses per day against a space of 10^6. The risk is low; consider a daily cap per account."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "staff/[id].tsx optimistic toggle", "issue": "onMutate does not clear completed_at. When the user un-ticks an item at 100%, the certificate card stays visible until the server responds (brief flicker only).", "testID": "certificate-card", "priority": "low"}
+    ],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_account_security.py", "/app/backend/tests/test_horeca_api.py", "/app/test_reports/pytest/pytest_results_iter4.xml"],
+  "action_items": [
+    "Optional: send the reset email in the background (or add a dummy bcrypt) so that forgot-password response time does not reveal whether an account exists.",
+    "Optional: clear completed_at in the optimistic update in staff/[id].tsx when an item is un-ticked.",
+    "server.py is about 983 lines; consider splitting it into routers (auth/account, departments, staff, settings)."
+  ],
+  "critical_code_review_comments": [
+    "token_version (pwv) invalidation works correctly for reset and change; old tokens return 401.",
+    "purge_company deletes signoffs, items, staff, departments, password_resets, users and the company, and soft-deletes files. Verified in Mongo.",
+    "The email template is server-side, all user input is escaped, it has no form or input, and its footer names the app. Extra to/html/subject fields in the forgot-password body are ignored."
+  ],
+  "updated_files": ["/app/backend/tests/test_account_security.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "All test accounts (test_*@example.com, including the UI account test_ui_45fc9e@example.com) were deleted through DELETE /api/account; 0 remain. manager@dehaven.nl was not modified (it already had 0 staff and 24 items before this run).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "To get a valid reset code, overwrite password_resets.code_hash (bcrypt) for the latest unused doc of that user_id; see set_code() in test_account_security.py. Use DELETE /api/account to clean up test accounts. On web the certificate uses window.print; stub it with page.evaluate before tapping. The native PDF share sheet and real inbox delivery could not be verified.",
+  "rca_of_issue": ""
+}

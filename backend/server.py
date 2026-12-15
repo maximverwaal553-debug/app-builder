@@ -11,6 +11,8 @@ import jwt
 from bson import ObjectId
 from dotenv import load_dotenv
 import uuid
+import secrets
+from html import escape
 
 import requests
 from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Response, UploadFile
@@ -21,6 +23,7 @@ from pymongo import ASCENDING, IndexModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.cors import CORSMiddleware
 
+from emailer import send_email
 from storage import APP_NAME, get_object, put_object
 
 ROOT_DIR = Path(__file__).parent
@@ -41,6 +44,7 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("company_id", ASCENDING), ("department_id", ASCENDING)], name="company_deptid"),
     ],
     "files": [IndexModel([("company_id", ASCENDING), ("storage_path", ASCENDING)], name="company_path")],
+    "password_resets": [IndexModel([("user_id", ASCENDING), ("created_at", ASCENDING)], name="user_created")],
     "signoffs": [
         IndexModel([("company_id", ASCENDING), ("staff_id", ASCENDING), ("item_id", ASCENDING)], name="company_staff_item", unique=True),
     ],
@@ -87,6 +91,16 @@ class User(BaseDocument):
     password_hash: str
     company_id: PyObjectId
     created_at: str
+    token_version: int = 0
+
+
+class PasswordReset(BaseDocument):
+    user_id: PyObjectId
+    code_hash: str
+    expires_at: str
+    created_at: str
+    attempts: int = 0
+    used: bool = False
 
 
 class Department(BaseDocument):
@@ -166,8 +180,8 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def make_token(user_id: str, company_id: str) -> str:
-    payload = {"sub": user_id, "cid": company_id, "exp": datetime.now(timezone.utc) + timedelta(days=TOKEN_DAYS)}
+def make_token(user_id: str, company_id: str, pwv: int = 0) -> str:
+    payload = {"sub": user_id, "cid": company_id, "pwv": pwv, "exp": datetime.now(timezone.utc) + timedelta(days=TOKEN_DAYS)}
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
 
 
@@ -196,6 +210,8 @@ async def user_from_token(token: str) -> CurrentUser:
     if not doc:
         raise HTTPException(401, "Account niet gevonden")
     user = User.from_mongo(doc)
+    if payload.get("pwv", 0) != user.token_version:
+        raise HTTPException(401, "Sessie verlopen, log opnieuw in")
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
     return CurrentUser(id=user.id, email=user.email, company_id=user.company_id, company_name=company.name)
 
@@ -262,7 +278,7 @@ async def login(body: LoginIn):
     user = User.from_mongo(doc)
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
     return AuthOut(
-        token=make_token(user.id, user.company_id),
+        token=make_token(user.id, user.company_id, user.token_version),
         user=CurrentUser(id=user.id, email=user.email, company_id=user.company_id, company_name=company.name),
     )
 
@@ -270,6 +286,153 @@ async def login(body: LoginIn):
 @api.get("/auth/me", response_model=CurrentUser)
 async def me(user: CurrentUser = Depends(get_current_user)):
     return user
+
+
+# ---------- Password reset / change, account deletion ----------
+RESET_MINUTES = 15
+RESET_MAX_ATTEMPTS = 5
+PasswordField = Annotated[str, Field(min_length=6, max_length=128)]
+
+
+class ForgotIn(BaseModel):
+    email: EmailStr
+
+
+class ResetIn(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: PasswordField
+
+
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: PasswordField
+
+
+class DeleteAccountIn(BaseModel):
+    password: str
+
+
+def hash_pw(pw: str) -> str:
+    return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
+
+
+def reset_email_html(code: str, company: str) -> str:
+    c = escape(code)
+    return (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F7F5F1;padding:24px 0">'
+        '<tr><td align="center">'
+        '<table role="presentation" width="480" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:12px;'
+        'border:1px solid #E3DFD8;font-family:Arial,Helvetica,sans-serif;color:#1C1C1A">'
+        '<tr><td style="background:#2E4F3B;padding:20px 24px;border-radius:12px 12px 0 0;color:#FFFFFF;font-size:18px;font-weight:bold">'
+        'Horeca Checklijst</td></tr>'
+        '<tr><td style="padding:24px">'
+        f'<p style="margin:0 0 12px;font-size:16px">Hallo,</p>'
+        f'<p style="margin:0 0 16px;font-size:15px;line-height:22px">Je hebt een nieuw wachtwoord aangevraagd voor het account van '
+        f'<strong>{escape(company)}</strong>. Vul deze code in de app in:</p>'
+        f'<p style="margin:0 0 16px;font-size:32px;letter-spacing:8px;font-weight:bold;color:#2E4F3B;text-align:center">{c}</p>'
+        f'<p style="margin:0 0 8px;font-size:14px;color:#6B6B66">De code is {RESET_MINUTES} minuten geldig en kan één keer worden gebruikt.</p>'
+        '<p style="margin:0;font-size:14px;color:#6B6B66">Heb je dit niet aangevraagd? Dan kun je deze e-mail negeren; je wachtwoord blijft ongewijzigd.</p>'
+        '</td></tr>'
+        '<tr><td style="padding:16px 24px;border-top:1px solid #E3DFD8;font-size:12px;color:#8E8E93">'
+        'Verstuurd door Horeca Checklijst. Wij vragen nooit om je wachtwoord via e-mail.</td></tr>'
+        '</table></td></tr></table>'
+    )
+
+
+@api.post("/auth/forgot-password")
+async def forgot_password(body: ForgotIn):
+    """Always returns the same response so it never reveals whether an account exists."""
+    generic = {"ok": True, "message": "Als dit e-mailadres bij ons bekend is, ontvang je binnen enkele minuten een code."}
+    doc = await db.users.find_one({"email": body.email.lower()})
+    if doc:
+        # Work happens in the background so response time never reveals whether an account exists.
+        asyncio.create_task(issue_reset_code(User.from_mongo(doc)))
+    return generic
+
+
+async def issue_reset_code(user: User) -> None:
+    now = datetime.now(timezone.utc)
+    uid = ObjectId(user.id)
+    if await db.password_resets.find_one({"user_id": uid, "created_at": {"$gt": (now - timedelta(seconds=60)).isoformat()}}):
+        return  # one email per minute per account
+    if await db.password_resets.count_documents({"user_id": uid, "created_at": {"$gt": (now - timedelta(days=1)).isoformat()}}) >= 5:
+        return  # daily cap per account
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    await db.password_resets.update_many({"user_id": uid, "used": False}, {"$set": {"used": True}})
+    reset = PasswordReset(
+        user_id=user.id, code_hash=await run_in_threadpool(hash_pw, code), created_at=now_iso(),
+        expires_at=(now + timedelta(minutes=RESET_MINUTES)).isoformat(),
+    )
+    reset.id = str((await db.password_resets.insert_one(reset.to_mongo())).inserted_id)
+    company = await db.companies.find_one({"_id": ObjectId(user.company_id)}, {"name": 1})
+    try:
+        await send_email(
+            to=[user.email], subject="Je code voor een nieuw wachtwoord",
+            html=reset_email_html(code, company["name"] if company else ""), idempotency_key=f"pw-reset-{reset.id}",
+        )
+    except Exception as exc:
+        logging.getLogger(__name__).warning("reset email not sent: %s", getattr(exc, "detail", type(exc).__name__))
+
+
+@api.post("/auth/reset-password", response_model=AuthOut)
+async def reset_password(body: ResetIn):
+    invalid = HTTPException(400, "Ongeldige of verlopen code. Vraag een nieuwe code aan.")
+    doc = await db.users.find_one({"email": body.email.lower()})
+    if not doc:
+        raise invalid
+    user = User.from_mongo(doc)
+    rdoc = await db.password_resets.find_one({"user_id": ObjectId(user.id), "used": False}, sort=[("created_at", -1)])
+    if not rdoc:
+        raise invalid
+    reset = PasswordReset.from_mongo(rdoc)
+    if reset.expires_at < now_iso() or reset.attempts >= RESET_MAX_ATTEMPTS:
+        raise invalid
+    if not bcrypt.checkpw(body.code.encode(), reset.code_hash.encode()):
+        await db.password_resets.update_one({"_id": ObjectId(reset.id)}, {"$inc": {"attempts": 1}})
+        raise invalid
+    await db.password_resets.update_one({"_id": ObjectId(reset.id)}, {"$set": {"used": True}})
+    version = user.token_version + 1
+    await db.users.update_one({"_id": ObjectId(user.id)}, {"$set": {"password_hash": hash_pw(body.new_password), "token_version": version}})
+    company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
+    return AuthOut(
+        token=make_token(user.id, user.company_id, version),
+        user=CurrentUser(id=user.id, email=user.email, company_id=user.company_id, company_name=company.name),
+    )
+
+
+@api.post("/auth/change-password", response_model=AuthOut)
+async def change_password(body: ChangePasswordIn, user: CurrentUser = Depends(get_current_user)):
+    u = User.from_mongo(await db.users.find_one({"_id": ObjectId(user.id)}))
+    if not bcrypt.checkpw(body.current_password.encode(), u.password_hash.encode()):
+        raise HTTPException(400, "Je huidige wachtwoord klopt niet")
+    version = u.token_version + 1
+    await db.users.update_one({"_id": ObjectId(u.id)}, {"$set": {"password_hash": hash_pw(body.new_password), "token_version": version}})
+    return AuthOut(token=make_token(u.id, u.company_id, version), user=user)
+
+
+@api.delete("/account")
+async def delete_account(body: DeleteAccountIn, user: CurrentUser = Depends(get_current_user)):
+    u = User.from_mongo(await db.users.find_one({"_id": ObjectId(user.id)}))
+    if not bcrypt.checkpw(body.password.encode(), u.password_hash.encode()):
+        raise HTTPException(400, "Wachtwoord klopt niet")
+    await purge_company(user.company_id)
+    return {"ok": True}
+
+
+async def purge_company(company_id: str) -> None:
+    """Delete a company and all of its data. The storage service has no delete API, so file records are
+    soft-deleted: the objects become unreachable through the app."""
+    cid = ObjectId(company_id)
+    user_ids = [d["_id"] for d in await db.users.find({"company_id": cid}, {"_id": 1}).to_list(100)]
+    await db.signoffs.delete_many({"company_id": cid})
+    await db.checklist_items.delete_many({"company_id": cid})
+    await db.staff.delete_many({"company_id": cid})
+    await db.departments.delete_many({"company_id": cid})
+    await db.files.update_many({"company_id": cid}, {"$set": {"is_deleted": True, "deleted_at": now_iso()}})
+    await db.password_resets.delete_many({"user_id": {"$in": user_ids}})
+    await db.users.delete_many({"company_id": cid})
+    await db.companies.delete_one({"_id": cid})
 
 
 # ---------- Departments ----------
@@ -538,6 +701,7 @@ class StaffOut(BaseModel):
     completed: int
     total: int
     percent: int
+    completed_at: Optional[str] = None  # date of the last sign-off once 100% is reached
 
 
 class StaffItemOut(BaseModel):
@@ -573,14 +737,19 @@ async def staff_list_out(cid: str) -> list[StaffOut]:
     staff = [Staff.from_mongo(d) for d in await db.staff.find({"company_id": ObjectId(cid)}).sort("created_at", 1).to_list(5000)]
     ids_by_dept = await item_ids_by_dept(cid)
     signoffs = [Signoff.from_mongo(d) for d in await db.signoffs.find({"company_id": ObjectId(cid)}).to_list(100000)]
-    done_by_staff: dict[str, set[str]] = {}
+    done_by_staff: dict[str, dict[str, str]] = {}
     for s in signoffs:
-        done_by_staff.setdefault(s.staff_id, set()).add(s.item_id)
+        done_by_staff.setdefault(s.staff_id, {})[s.item_id] = s.signed_at
     out = []
     for s in staff:
         valid = ids_by_dept.get(s.department_id, set())
-        done = len(done_by_staff.get(s.id, set()) & valid)
-        out.append(StaffOut(id=s.id, name=s.name, department_id=s.department_id, created_at=s.created_at, completed=done, total=len(valid), percent=pct(done, len(valid))))
+        mine = {k: v for k, v in done_by_staff.get(s.id, {}).items() if k in valid}
+        done = len(mine)
+        completed_at = max(mine.values()) if valid and done == len(valid) else None
+        out.append(StaffOut(
+            id=s.id, name=s.name, department_id=s.department_id, created_at=s.created_at, completed=done,
+            total=len(valid), percent=pct(done, len(valid)), completed_at=completed_at,
+        ))
     return out
 
 
@@ -609,8 +778,10 @@ async def staff_detail_out(s: Staff, cid: str) -> StaffDetailOut:
         for i in items
     ]
     done = sum(1 for i in out_items if i.signed_off)
+    completed_at = max(i.signed_at for i in out_items if i.signed_at) if items and done == len(items) else None
     return StaffDetailOut(
         id=s.id, name=s.name, department_id=s.department_id, created_at=s.created_at, completed=done, total=len(items),
+        completed_at=completed_at,
         percent=pct(done, len(items)),
         department=dept_out(dept, len(items), await db.staff.count_documents({"company_id": ObjectId(cid), "department_id": ObjectId(dept.id)})),
         items=out_items,

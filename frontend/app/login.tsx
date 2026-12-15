@@ -1,10 +1,11 @@
 import { Redirect, useRouter } from "expo-router";
 import { useState } from "react";
+import { Pressable } from "react-native";
 
 import { useAuth } from "@/src/auth";
 import { AuthShell } from "@/src/components/auth-form";
 import { Button, T, TextField } from "@/src/components/ui";
-import { useTheme } from "@/src/theme";
+import { fonts, useTheme } from "@/src/theme";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -80,6 +81,15 @@ export default function Login() {
         </T>
       ) : null}
       <Button title="Inloggen" onPress={submit} loading={loading} testID="login-submit-button" />
+      <Pressable
+        testID="login-forgot-password-link"
+        accessibilityRole="link"
+        accessibilityLabel="Wachtwoord vergeten?"
+        onPress={() => router.push({ pathname: "/forgot-password", params: email.trim() ? { email: email.trim() } : {} })}
+        style={{ minHeight: 44, alignSelf: "center", justifyContent: "center", paddingHorizontal: 8 }}
+      >
+        <T style={{ color: colors.brandPrimary, fontFamily: fonts.semibold }}>Wachtwoord vergeten?</T>
+      </Pressable>
     </AuthShell>
   );
 }

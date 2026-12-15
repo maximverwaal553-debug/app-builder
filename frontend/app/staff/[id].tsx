@@ -5,6 +5,7 @@ import * as Haptics from "expo-haptics";
 import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import { ActivityIndicator, FlatList, Platform, Pressable, RefreshControl, View } from "react-native";
+import Animated, { ZoomIn } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api, StaffDetail, StaffItem } from "@/src/api";
@@ -15,6 +16,7 @@ import { ScreenBackground } from "@/src/components/screen-background";
 import { ConfirmSheet, Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
 import { Button, DeptBadge, ErrorState, Icon, ProgressBar, T, useDeptColors } from "@/src/components/ui";
+import { shareCertificate } from "@/src/certificate";
 import { useDepartments } from "@/src/departments";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
 
@@ -48,6 +50,7 @@ export default function StaffDetailScreen() {
           ...prev,
           items,
           completed,
+          completed_at: item.signed_off ? null : prev.completed_at,
           percent: prev.total ? Math.round((completed * 100) / prev.total) : 0,
         });
       }
@@ -57,7 +60,10 @@ export default function StaffDetailScreen() {
       if (ctx?.prev) qc.setQueryData(key, ctx.prev);
       toast(e.message, "error");
     },
-    onSuccess: (data) => {
+    onSuccess: (data, _item, ctx) => {
+      if (data.completed_at && !ctx?.prev?.completed_at && Platform.OS !== "web") {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
       qc.setQueryData(key, data);
       qc.invalidateQueries({ queryKey: ["staff"], exact: true });
       qc.invalidateQueries({ queryKey: ["overview"] });
@@ -77,6 +83,7 @@ export default function StaffDetailScreen() {
   });
 
   const [moving, setMoving] = useState(false);
+  const [certLoading, setCertLoading] = useState(false);
   const [moveTo, setMoveTo] = useState<string | undefined>();
   const { departments } = useDepartments();
   const move = useMutation({
@@ -165,6 +172,23 @@ export default function StaffDetailScreen() {
           refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => { q.refetch(); }} tintColor={colors.brandPrimary} />}
           ListHeaderComponent={
             <View style={{ gap: space.md }}>
+              {data.completed_at ? (
+                <CertificateCard
+                  name={data.name}
+                  date={dayjs(data.completed_at).format("D MMMM YYYY")}
+                  loading={certLoading}
+                  onPress={async () => {
+                    setCertLoading(true);
+                    try {
+                      await shareCertificate(data, user?.company_name ?? "");
+                    } catch {
+                      toast("Certificaat maken mislukt. Probeer het opnieuw.", "error");
+                    } finally {
+                      setCertLoading(false);
+                    }
+                  }}
+                />
+              ) : null}
               {data.department.note ? <NoteCard note={data.department.note} testID="staff-detail-note" /> : null}
               <T variant="label" style={styles.listTitle}>
                 Checklijst {data.department.name}
@@ -236,6 +260,44 @@ export default function StaffDetailScreen() {
   );
 }
 
+function CertificateCard({ name, date, loading, onPress }: { name: string; date: string; loading: boolean; onPress: () => void }) {
+  const styles = useStyles();
+  const { colors } = useTheme();
+  return (
+    <Animated.View entering={ZoomIn.springify().damping(14)} style={styles.cert} testID="certificate-card">
+      <View style={styles.certHead}>
+        <View style={styles.certSeal}>
+          <Icon name="award" size={26} color={colors.onBrandPrimary} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <T style={styles.certTitle}>Volledig opgeleid!</T>
+          <T style={styles.certSub}>
+            {name} heeft alles afgerond op {date}.
+          </T>
+        </View>
+      </View>
+      <Pressable
+        testID="certificate-button"
+        accessibilityRole="button"
+        accessibilityLabel={`Certificaat voor ${name} maken en delen`}
+        accessibilityState={{ busy: loading }}
+        disabled={loading}
+        onPress={onPress}
+        style={({ pressed }) => [styles.certBtn, pressed && { opacity: 0.85, transform: [{ scale: 0.98 }] }]}
+      >
+        {loading ? (
+          <ActivityIndicator color={colors.brandPrimary} />
+        ) : (
+          <>
+            <Icon name="share-2" size={20} color={colors.brandPrimary} />
+            <T style={styles.certBtnText}>Certificaat</T>
+          </>
+        )}
+      </Pressable>
+    </Animated.View>
+  );
+}
+
 function ChecklistRow({
   item,
   first,
@@ -288,6 +350,30 @@ function ChecklistRow({
 const useStyles = makeStyles((c) => ({
   root: { flex: 1, backgroundColor: c.surface },
   deptRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  cert: { backgroundColor: c.brandPrimary, borderRadius: radius.lg, padding: space.lg, gap: space.lg },
+  certHead: { flexDirection: "row", alignItems: "center", gap: space.md },
+  certSeal: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: c.bediening,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 2,
+    borderColor: c.onBrandPrimary,
+  },
+  certTitle: { fontFamily: fonts.extrabold, fontSize: 20, lineHeight: 26, color: c.onBrandPrimary },
+  certSub: { fontFamily: fonts.medium, fontSize: 14, lineHeight: 20, color: c.onBrandPrimary, opacity: 0.92 },
+  certBtn: {
+    minHeight: 52,
+    borderRadius: radius.md,
+    backgroundColor: c.surfaceSecondary,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.sm,
+  },
+  certBtnText: { fontFamily: fonts.bold, fontSize: 16, color: c.brandPrimary },
   changeDept: { minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm },
   changeDeptText: { fontFamily: fonts.semibold, fontSize: 14, color: c.brandPrimary },
   empty: {
