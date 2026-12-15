@@ -1,0 +1,36 @@
+{
+  "summary": "Backend: 20/20 pytest pass (auth, 12+12 seed, staff CRUD, toggle with signed_at/idempotency, overview math, multi-company isolation, 401s). Frontend at 390x844: register (incl. duplicate error), login (wrong pw error), tabs, add staff (empty-state button, FAB, overview CTA), filters, search, toggle/untick with 'Afgetekend op' date, live percent, list/overview update, delete from list (cancel + confirm) and from detail, dept-card nav to filtered Personeel, logout + login, isolation in UI, and reload on the Overzicht route all work. CRITICAL: reloading the app (or deep-linking) while on /personeel or /staff/{id} logs the user out because of an auth race. Deprecated import: expo-router/unstable-native-tabs.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Persistence / reload on non-index routes",
+        "issue": "Reloading /personeel (or /staff/{id}) logs the manager out. The page then shows the login screen, or an endless spinner on the detail page. Network on reload: GET /auth/me 200 (with token), then GET /staff 401 (sent WITHOUT a token). TabsLayout renders the tabs while auth is still loading (it only redirects when !loading && !user), and staff/[id] has no auth guard at all, so the queries fire before AuthProvider has restored the token. The 401 comes back after setAuthToken(token) has run, so `if (res.status === 401 && authToken) onUnauthorized()` in api.ts triggers logout().",
+        "affected_testIDs": ["staff-list-screen", "staff-detail-screen", "staff-detail-percent"]
+      }
+    ],
+    "design_issues": [],
+    "react_native_issues": [
+      {"component": "expo-router/unstable-native-tabs", "issue": "This import is deprecated (runtime warning). Use 'expo-router/native-tabs' instead. Reference: /app/frontend/app/(tabs)/_layout.tsx:2"},
+      {"component": "Nested Pressable (web only)", "issue": "The delete Pressable sits inside the staff-card Pressable, which gives '<button> cannot contain a nested <button>' on web. The dev LogBox overlay then pops up and blocks taps in the web preview. Native is not affected. Reference: /app/frontend/app/(tabs)/personeel.tsx:192-220"}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_horeca_api.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "HIGH: Fix the auth race. (1) In (tabs)/_layout.tsx, show a loader while `loading` is true instead of rendering the tabs. (2) Add the same guard (loading -> spinner, !user -> Redirect /login) to app/staff/[id].tsx, or put it in a protected group. (3) Add `enabled: !!user` to the personeel and staff-detail queries. (4) In api.ts, capture the token at request time (`const sentToken = authToken`) and only call onUnauthorized when a token was actually sent (`res.status === 401 && sentToken`).",
+    "Replace the 'expo-router/unstable-native-tabs' import with 'expo-router/native-tabs'.",
+    "Optional: on web, move the delete button out of the card Pressable, or make the card a non-button with a separate tappable area, to avoid the nested-button warning."
+  ],
+  "critical_code_review_comments": [
+    "api.ts: the 401 handler uses the current global authToken, not the token that was sent with the request, which causes spurious logouts.",
+    "get_current_user: ObjectId(payload['sub']) has no is_valid guard. This is safe only because tokens are signed."
+  ],
+  "updated_files": ["/app/backend/tests/test_horeca_api.py"],
+  "success_rate": {"backend": "100%", "frontend": "~92% (reload on non-index routes fails)"},
+  "seed_data_creation": "Registered several TEST_ companies (test_*@example.com, test_ui*@example.com) with TEST_ staff. The backend test deletes its own staff. The manager@dehaven.nl data was not modified.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "In the web preview, the dev LogBox overlay (nested button warning) can intercept clicks. Use locator.dispatch_event('click') to work around it. Reload test: log in, go to Personeel, page.reload(). It should stay logged in and show the list.",
+  "rca_of_issue": "Repro: log in, tap the Personeel tab, reload the browser -> you land on the login screen. Cause: the /staff query fires before the token is restored, and its 401 response arrives after the token is set, so onUnauthorized -> logout. Mitigation: see action item 1."
+}

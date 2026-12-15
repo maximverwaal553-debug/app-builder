@@ -1,0 +1,165 @@
+{
+  "app_name": "Horeca Checklijst",
+  "personality": "1 iOS-Native Clean",
+  "personality_one_liner": "A professional, highly legible, and beautifully accessible checklist tracker for hospitality managers.",
+  "color": {
+    "surface": "#F9F9F8",
+    "onSurface": "#1C1C1A",
+    "surfaceSecondary": "#FFFFFF",
+    "onSurfaceSecondary": "#1C1C1A",
+    "surfaceTertiary": "#F0F0EE",
+    "onSurfaceTertiary": "#1C1C1A",
+    "surfaceInverse": "#1C1C1A",
+    "onSurfaceInverse": "#FFFFFF",
+    "brand": "#2E4F3B",
+    "brandPrimary": "#2E4F3B",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#4A7055",
+    "onBrandSecondary": "#FFFFFF",
+    "brandTertiary": "#E6EFE9",
+    "onBrandTertiary": "#2E4F3B",
+    "success": "#34C759",
+    "onSuccess": "#FFFFFF",
+    "warning": "#FF9500",
+    "onWarning": "#FFFFFF",
+    "error": "#FF3B30",
+    "onError": "#FFFFFF",
+    "info": "#8E8E93",
+    "onInfo": "#FFFFFF",
+    "border": "#E5E5EA",
+    "borderStrong": "#C7C7CC",
+    "divider": "#E5E5EA",
+    "muted": "#8E8E93",
+    "onBrand": "#FFFFFF"
+  },
+  "typography": {
+    "displayFontFamily": "Plus Jakarta Sans",
+    "textFontFamily": "Plus Jakarta Sans",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Handle spacing correctly dont have extra spaces where its not required, handle padding and margin corectly and subtle for buttons and components",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": "1",
+  "navigation": "bottom_tabs",
+  "icon_set": "lucide",
+  "glassmorphism": {
+    "enabled": true,
+    "do's": [
+      "Sticky headers over scrolling content.",
+      "Bottom tab bar when content scrolls behind it.",
+      "Bottom-sheet headers and drag handles.",
+      "Featured / hero cards frosted glass overlay sitting on a brand-tinted or photo backdrop."
+    ],
+    "dont's": [
+      "Every button, list rows, chips, cards in dense lists, form inputs, body content."
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Auth (Login / Registreren)",
+      "purpose": "Secure gateway for managers to access the platform.",
+      "states": {
+        "loading": "Spinner on the primary CTA when submitting.",
+        "empty": "N/A",
+        "error": "Inline red text below input fields or a toast for auth failures."
+      },
+      "layout": "Clean, single-column layout centered vertically. Large 'Horeca Checklijst' heading. Input fields with `surfaceTertiary` background, labels above inputs. Primary CTA sticky at the bottom or safely above the keyboard using KeyboardAvoidingView. Minimal chrome."
+    },
+    {
+      "name": "Overzicht (Dashboard)",
+      "purpose": "At-a-glance view of total staff and overall training progress across departments.",
+      "states": {
+        "loading": "Skeleton cards for stats.",
+        "empty": "Shows '0% voortgang' (0% progress) and 0 staff if none added.",
+        "error": "Card showing 'Fout bij laden' with a retry button."
+      },
+      "layout": "Top hero section using `dashboard_hero` image with a vertical gradient scrim and large 'Overzicht' title. Below, a 2-column grid or two large stacked cards for 'Keuken' and 'Bediening'. Each card displays the total staff count and a circular progress ring or large progress bar indicating average completion percentage."
+    },
+    {
+      "name": "Personeel (Staff List)",
+      "purpose": "Searchable and filterable directory of all staff members and their individual progress.",
+      "states": {
+        "loading": "Skeleton list rows.",
+        "empty": "Illustration/Icon with 'Geen personeel gevonden' (No staff found) and a primary CTA to add staff.",
+        "error": "Full screen error state with retry button."
+      },
+      "layout": "Sticky header with a search bar and a segmented control (Alle, Keuken, Bediening). FlatList of staff cards. Each card (`surfaceSecondary`, shadow 1) contains an avatar (initials on `brandTertiary`), Name, Department badge, and a horizontal progress bar at the bottom. A Floating Action Button (FAB) in the bottom right to add new staff."
+    },
+    {
+      "name": "Nieuw Personeel (Add Staff)",
+      "purpose": "Quick entry form to add a new team member.",
+      "states": {
+        "loading": "Spinner on the 'Opslaan' button.",
+        "empty": "N/A",
+        "error": "Inline validation errors."
+      },
+      "layout": "Bottom sheet or modal. Title 'Nieuw personeel toevoegen'. Single column form: 'Naam' input, Segmented control or dropdown for 'Afdeling' (Keuken / Bediening). Sticky 'Opslaan' (Save) button at the bottom."
+    },
+    {
+      "name": "Personeel Detail (Checklist)",
+      "purpose": "Detailed view of a staff member's training checklist to sign off skills.",
+      "states": {
+        "loading": "Skeleton checklist rows.",
+        "empty": "N/A (Checklist should be pre-populated based on department).",
+        "error": "Full screen error state with retry button."
+      },
+      "layout": "Header with back button, Staff Name, and Department. A sticky progress bar at the top of the content. Checklist items are large tappable rows (min 56pt). Left: Checkbox. Middle: Skill name. When checked, show 'Afgewerkt op [Datum]' (Signed off on [Date]) in `muted` text below the skill name. At the very bottom, a 'Verwijderen' (Delete) button in `error` color, triggering an Alert confirmation."
+    }
+  ],
+  "images": {
+    "dashboard_hero": {
+      "url": "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODd8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjByZXN0YXVyYW50JTIwaW50ZXJpb3IlMjBibHVyfGVufDB8fHx8MTc5NzMzMTkxMXww&ixlib=rb-4.1.0&q=85",
+      "alt": "Modern restaurant interior with blurred aesthetic"
+    },
+    "kitchen_header": {
+      "url": "https://images.unsplash.com/photo-1622021142947-da7dedc7c39a?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA4Mzl8MHwxfHNlYXJjaHwxfHxyZXN0YXVyYW50JTIwa2l0Y2hlbiUyMGNoZWYlMjBjb29raW5nfGVufDB8fHx8MTc5NzMzMTkwNXww&ixlib=rb-4.1.0&q=85",
+      "alt": "Chef cooking in a professional kitchen"
+    },
+    "service_header": {
+      "url": "https://images.unsplash.com/photo-1512061942530-e6a4e9a5cf27?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2Njd8MHwxfHNlYXJjaHwxfHxyZXN0YXVyYW50JTIwd2FpdGVyJTIwc2VydmljZSUyMGhvc3BpdGFsaXR5fGVufDB8fHx8MTc5NzMzMTkwNXww&ixlib=rb-4.1.0&q=85",
+      "alt": "Waiter in a restaurant"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Use 'Plus Jakarta Sans' for all typography to maintain a clean, business-grade look.",
+    "Ensure all UI text is in Dutch as requested (e.g., 'Overzicht', 'Personeel', 'Inloggen', 'Opslaan', 'Verwijderen').",
+    "The Progress Bar is a central UI element. Make it custom, using a `surfaceTertiary` track and `brandPrimary` fill, with smooth animation if possible.",
+    "In 'Personeel detail', the checklist is the core functionality. When checked, the item should display a 'Afgewerkt op [Datum]' (Signed off on [Date]) sub-label in `muted` text, reinforcing the professional tracker vibe.",
+    "Ensure the delete button is handled safely: place it at the bottom of the staff detail page or as a swipeable action, always wrapped in an `Alert.alert` for confirmation to prevent accidental data loss.",
+    "Always apply vertical gradient scrims over background images (like the dashboard hero) to maintain `onSurfaceInverse` text readability.",
+    "For lists, use `FlatList` with min 56pt touch targets and clear grouping for the checklist.",
+    "Use Lucide icons for a clean, modern, and professional iconography style."
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "summary": "Mobile-only retest (375x667). The critical reload bug from iteration 1 is FIXED. Reloading /staff/{id} kept the user logged in and showed the same 17% (2 van 12). Reloading /personeel twice kept the user logged in and showed the same 17% and '1 totaal'. Reloading / (overview) also stayed logged in. There was no redirect to login and no endless spinner. staff-card-delete-{id} is now a sibling of staff-card-{id}, not nested inside it (checked in the DOM), with a 44x44 touch target. A real click on delete opened the confirm sheet without opening the detail screen, confirm-sheet-confirm-button deleted the staff member, and tapping the card still opened the detail screen. Regression passed: login, add staff (Keuken), tick 2 items (17%), back to the list (17%), overview 17% / 1 staff, delete, logout, and reload after logout stays on /login. The JS tabs tab-overzicht and tab-personeel render on web. There were no console errors.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [".screenshots/detail_reload.jpg", ".screenshots/personeel_reload.jpg"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "The Expo log still contains an old WARN about 'expo-router/unstable-native-tabs', but the source has no such import any more. It now imports 'expo-router/native-tabs', so this is a leftover log entry from before the change."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "skipped (mobile only)", "frontend": "100%"},
+  "seed_data_creation": "Created TEST_Reload Kok (id 6b211fa759ce8861668eeb4c) under manager@dehaven.nl and deleted it through the UI during the test.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Use dispatch_event('click') for taps on web. The backend suite is in /app/backend/tests/test_horeca_api.py. All reload flows pass as of iteration 2."
+}
