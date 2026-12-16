@@ -1,0 +1,41 @@
+{
+  "summary": "Mobile web preview (390x844) testing of: logo card, reminder card, notes per sign-off, certificate with logo, and a light regression. All requested flows work. Logo: settings-logo-empty, then the file chooser upload, 'Logo ingesteld' toast, settings-logo-preview (image served through /api/files with naturalWidth 600), survives reload; removing it via the confirm sheet gives 'Logo verwijderd' and settings-logo-empty again. Reminders: the switch turns on (no permission prompt on web), and the controls hide when turned off; both states persist across reload. Daily/weekly, weekday chips and earlier/later (+/-30 min, 19 rapid taps gave the correct 19:00) all work. Summary updates (e.g. 'Elke woensdag om 19:00') and persists after reload. The test button shows the toast 'Pushmeldingen werken pas nadat de app is gepubliceerd'. Notes: the note button appears only after an item is ticked. Saving shows the 'Notitie opgeslagen' toast and the note text. Editing prefills the old text, and the note persists after reload. Unticking an item with a note opens the confirm sheet, and after confirming the note is gone at once (sampled every 100ms, never visible). Re-ticking does not bring the note back. Unticking an item without a note shows no confirm sheet. Certificate: ticking all items shows certificate-card; the button calls /settings/logo/data-uri (200, valid PNG data URI) and window.print once with no crash or console errors. But on web expo-print ignores the html, see issue. Regression: manager login and all 4 tabs render. No console errors. No deprecated Expo packages found.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/settings/logo/data-uri", "issue": "Returns about 600KB of base64 for a 600px PNG on every certificate tap. Acceptable, but could be cached client-side."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "src/certificate.ts shareCertificate (web)", "issue": "On web, Print.printAsync({html}) is called, but expo-print's web implementation (node_modules/expo-print/build/ExponentPrint.web.js) ignores html and just calls window.print(). The browser therefore prints the current app screen, not the certificate (no logo, no certificate layout). There is no crash. Native is unaffected.", "testID": "certificate-button", "priority": "medium"},
+      {"component": "reminder-card.tsx save mutation", "issue": "Race when changing controls quickly. Each PUT's onSuccess runs qc.setQueryData(['settings'], serverResponse), which can overwrite a newer optimistic state. Reproduced: tap weekly (already active), then weekday 'Wo' immediately, then the time buttons. The saved weekday reverted to Ma. With about 1s between taps everything is correct. Parallel PUTs can also arrive at the server out of order. Reference: src/components/reminder-card.tsx:37-49", "testID": "reminder-weekday-2", "priority": "low"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "signoff-note-sheet (web)", "issues": ["The multiline TextInput shows a second inner focus outline/border inside the bordered field (double border) on web. Add outlineStyle:'none' for web on the input."]}
+    ],
+    "react_native_issues": [
+      {"component": "app.json push config", "issue": "android.googleServicesFile is not set and /app/frontend/google-services.json does not exist; the push playbook requires android.googleServicesFile='./google-services.json'. Reference: /app/frontend/app.json:20"}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/setup_iter6_data.py"],
+  "action_items": [
+    "Fix the certificate on web: in shareCertificate for Platform.OS==='web', write the html into a hidden iframe (or window.open) and call iframe.contentWindow.print() instead of Print.printAsync({html}).",
+    "Reminder card: serialize saves (useMutation scope: {id:'reminders'}) and/or skip setQueryData in onSuccess while other reminder mutations are pending (qc.isMutating({mutationKey})), so quick taps are not lost.",
+    "Add android.googleServicesFile './google-services.json' to app.json (with the file) as the push playbook requires.",
+    "Minor: remove the web focus outline on the note sheet multiline input."
+  ],
+  "critical_code_review_comments": [
+    "staff/[id].tsx onMutate now clears the note on untick and the confirm flow is correct; completed_at is cleared optimistically on untick.",
+    "push: setNotificationHandler/Channel at module scope guarded for web; listeners in effect; requestPermissionsAsync before getDevicePushTokenAsync; no getExpoPushTokenAsync; no integrations.emergentagent.com in the frontend; EMERGENT_PUSH_KEY count=1.",
+    "reminder_tick claim/release logic looks correct; /reminders/test maps the HTTPException detail to a Dutch message.",
+    "server.py is >1100 lines; split it into routers."
+  ],
+  "updated_files": ["/app/backend/tests/setup_iter6_data.py (new test-data helper)"],
+  "success_rate": {"backend": "not tested (skipped per request)", "frontend": "95% (all requested flows pass; web certificate prints the app screen instead of the certificate)"},
+  "seed_data_creation": "Registered test_iter6_1797443193@example.com (TEST_Iter6 Bistro) with dept TEST_Bar, 3 tasks and staff TEST_Jan; deleted afterwards via DELETE /api/account (login then returns 401). Manager account was not modified.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Use setup_iter6_data.py to create a fresh account with dept, tasks and staff. On web, logo upload works with page.expect_file_chooser. Confirm-sheet buttons need about 400ms after opening. Push delivery cannot be tested in preview."
+}

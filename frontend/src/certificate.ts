@@ -9,7 +9,9 @@ import { StaffDetail } from "@/src/api";
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 // Print-only colors: the PDF always uses the brand palette regardless of app theme.
-export function certificateHtml(staff: StaffDetail, companyName: string) {
+export function certificateHtml(staff: StaffDetail, companyName: string, logoDataUri?: string | null) {
+  // Only inline data: URIs (from our own backend) are allowed as logo source.
+  const logo = logoDataUri && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(logoDataUri) ? logoDataUri : null;
   const date = dayjs(staff.completed_at ?? undefined).locale("nl").format("D MMMM YYYY");
   const skills = staff.items.map((i) => `<li>${esc(i.title)}</li>`).join("");
   const compact = staff.items.length > 14;
@@ -22,6 +24,7 @@ export function certificateHtml(staff: StaffDetail, companyName: string) {
   .page { width: 297mm; height: 210mm; padding: 12mm; }
   .frame { height: 100%; border: 3px solid #2E4F3B; border-radius: 6mm; padding: 4mm; }
   .inner { height: 100%; border: 1px solid #C26A3D; border-radius: 4mm; padding: 10mm 16mm; display: flex; flex-direction: column; align-items: center; text-align: center; background: #FFFFFF; }
+  .logo { max-height: 26mm; max-width: 80mm; object-fit: contain; margin-bottom: 3mm; }
   .brand { font-family: Helvetica, Arial, sans-serif; letter-spacing: 4px; text-transform: uppercase; font-size: 11pt; color: #2E4F3B; font-weight: bold; }
   h1 { font-size: 40pt; margin: 6mm 0 2mm; color: #2E4F3B; font-weight: normal; letter-spacing: 1px; }
   .sub { font-family: Helvetica, Arial, sans-serif; font-size: 12pt; color: #6B6B66; margin: 0; }
@@ -34,6 +37,7 @@ export function certificateHtml(staff: StaffDetail, companyName: string) {
   .sig { width: 70mm; border-top: 1px solid #1C1C1A; padding-top: 2mm; text-align: center; }
   .seal { width: 26mm; height: 26mm; border-radius: 50%; background: #2E4F3B; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-size: 22pt; border: 3px solid #C26A3D; }
 </style></head><body><div class="page"><div class="frame"><div class="inner">
+  ${logo ? `<img class="logo" src="${logo}" alt="" />` : ""}
   <div class="brand">${esc(companyName)}</div>
   <h1>Certificaat</h1>
   <p class="sub">van vakbekwaamheid</p>
@@ -49,10 +53,24 @@ export function certificateHtml(staff: StaffDetail, companyName: string) {
 </div></div></div></body></html>`;
 }
 
-export async function shareCertificate(staff: StaffDetail, companyName: string) {
-  const html = certificateHtml(staff, companyName);
+export async function shareCertificate(staff: StaffDetail, companyName: string, logoDataUri?: string | null) {
+  const html = certificateHtml(staff, companyName, logoDataUri);
   if (Platform.OS === "web") {
-    await Print.printAsync({ html });
+    // expo-print on web ignores html and prints the current page, so print the certificate from an iframe.
+    const frame = document.createElement("iframe");
+    frame.style.position = "fixed";
+    frame.style.width = "0";
+    frame.style.height = "0";
+    frame.style.border = "0";
+    document.body.appendChild(frame);
+    const doc = frame.contentWindow!.document;
+    doc.open();
+    doc.write(html);
+    doc.close();
+    await new Promise((r) => setTimeout(r, 300));
+    frame.contentWindow!.focus();
+    frame.contentWindow!.print();
+    setTimeout(() => frame.remove(), 1000);
     return;
   }
   const { uri } = await Print.printToFileAsync({ html, width: 842, height: 595 });

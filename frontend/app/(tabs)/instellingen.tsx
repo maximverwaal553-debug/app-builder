@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api, ApiError, BACKEND_URL, fileUrl, getAuthToken, Settings } from "@/src/api";
 import { useAuth } from "@/src/auth";
 import { ChangePasswordSheet, DeleteAccountSheet } from "@/src/components/account-sheets";
+import { ReminderCard } from "@/src/components/reminder-card";
 import { ScreenBackground } from "@/src/components/screen-background";
 import { ConfirmSheet, Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
@@ -20,6 +21,7 @@ import { uploadForm } from "@/src/utils/upload";
 import { makeStyles, radius, space, useTheme } from "@/src/theme";
 
 type PermissionSheet = "explain" | "blocked" | null;
+type ImageKind = "background" | "logo";
 
 export default function SettingsScreen() {
   const styles = useStyles();
@@ -31,52 +33,60 @@ export default function SettingsScreen() {
   const { user, logout } = useAuth();
   const settings = useSettings();
   const [permSheet, setPermSheet] = useState<PermissionSheet>(null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<ImageKind | null>(null);
+  const [pickKind, setPickKind] = useState<ImageKind>("background");
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [changePw, setChangePw] = useState(false);
   const [deleteAccount, setDeleteAccount] = useState(false);
 
   const upload = useMutation({
-    mutationFn: async (asset: ImagePicker.ImagePickerAsset) => {
-      // Compress on device: max 1440px wide JPEG keeps uploads fast and small.
+    mutationFn: async ({ asset, kind }: { asset: ImagePicker.ImagePickerAsset; kind: ImageKind }) => {
+      // Compress on device. Background: max 1440px JPEG. Logo: max 600px PNG (keeps transparency).
+      const max = kind === "logo" ? 600 : 1440;
       const ctx = ImageManipulator.manipulate(asset.uri);
-      if ((asset.width ?? 0) > 1440) ctx.resize({ width: 1440 });
+      if ((asset.width ?? 0) > max) ctx.resize({ width: max });
       const rendered = await ctx.renderAsync();
-      const saved = await rendered.saveAsync({ compress: 0.72, format: SaveFormat.JPEG });
-      const res = await uploadForm(`${BACKEND_URL}/api/settings/background`, {
+      const saved = await rendered.saveAsync(kind === "logo" ? { format: SaveFormat.PNG } : { compress: 0.72, format: SaveFormat.JPEG });
+      const res = await uploadForm(`${BACKEND_URL}/api/settings/${kind}`, {
         headers: { Authorization: `Bearer ${getAuthToken() ?? ""}` },
-        files: { file: { uri: saved.uri, name: "achtergrond.jpg", mimeType: "image/jpeg" } },
+        files: {
+          file:
+            kind === "logo"
+              ? { uri: saved.uri, name: "logo.png", mimeType: "image/png" }
+              : { uri: saved.uri, name: "achtergrond.jpg", mimeType: "image/jpeg" },
+        },
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new ApiError(typeof data?.detail === "string" ? data.detail : "Uploaden mislukt. Probeer het opnieuw.", res.status);
       return data as Settings;
     },
-    onSuccess: (s) => {
+    onSuccess: (s, { kind }) => {
       qc.setQueryData(["settings"], s);
-      toast("Achtergrondfoto ingesteld");
+      toast(kind === "logo" ? "Logo ingesteld" : "Achtergrondfoto ingesteld");
     },
     onError: (e: Error) => toast(e.message, "error"),
   });
 
   const remove = useMutation({
-    mutationFn: () => api<Settings>("/settings/background", { method: "DELETE" }),
-    onSuccess: (s) => {
+    mutationFn: (kind: ImageKind) => api<Settings>(`/settings/${kind}`, { method: "DELETE" }),
+    onSuccess: (s, kind) => {
       qc.setQueryData(["settings"], s);
-      setConfirmRemove(false);
-      toast("Standaard achtergrond hersteld");
+      setConfirmRemove(null);
+      toast(kind === "logo" ? "Logo verwijderd" : "Standaard achtergrond hersteld");
     },
     onError: (e: Error) => toast(e.message, "error"),
   });
 
-  const launchPicker = async () => {
+  const launchPicker = async (kind: ImageKind) => {
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.9, allowsEditing: false });
-    if (!result.canceled && result.assets[0]) upload.mutate(result.assets[0]);
+    if (!result.canceled && result.assets[0]) upload.mutate({ asset: result.assets[0], kind });
   };
 
-  const onChoosePhoto = async () => {
-    if (Platform.OS === "web") return launchPicker();
+  const onChoosePhoto = async (kind: ImageKind) => {
+    setPickKind(kind);
+    if (Platform.OS === "web") return launchPicker(kind);
     const perm = await ImagePicker.getMediaLibraryPermissionsAsync();
-    if (perm.granted) return launchPicker();
+    if (perm.granted) return launchPicker(kind);
     setPermSheet(perm.canAskAgain ? "explain" : "blocked");
   };
 
@@ -84,7 +94,7 @@ export default function SettingsScreen() {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (perm.granted) {
       setPermSheet(null);
-      launchPicker();
+      launchPicker(pickKind);
     } else {
       setPermSheet(perm.canAskAgain ? null : "blocked");
       if (perm.canAskAgain) toast("Zonder toegang tot je foto's kun je geen achtergrond kiezen", "error");
@@ -92,6 +102,7 @@ export default function SettingsScreen() {
   };
 
   const bg = settings.data?.background_url;
+  const logo = settings.data?.logo_url;
   const tabOffset = USE_NATIVE_TABS ? insets.bottom + NATIVE_TAB_BAR_HEIGHT : 0;
 
   return (
@@ -144,8 +155,8 @@ export default function SettingsScreen() {
           <Button
             title={bg ? "Andere foto kiezen" : "Foto kiezen"}
             icon="image"
-            onPress={onChoosePhoto}
-            loading={upload.isPending}
+            onPress={() => onChoosePhoto("background")}
+            loading={upload.isPending && upload.variables?.kind === "background"}
             testID="settings-choose-photo-button"
           />
           {bg ? (
@@ -153,11 +164,41 @@ export default function SettingsScreen() {
               title="Standaard achtergrond"
               icon="image-off"
               variant="secondary"
-              onPress={() => setConfirmRemove(true)}
+              onPress={() => setConfirmRemove("background")}
               testID="settings-remove-photo-button"
             />
           ) : null}
         </View>
+
+        <View style={styles.card} testID="logo-card">
+          <T variant="label" style={styles.cardTitle}>
+            Logo voor certificaten
+          </T>
+          <T style={{ color: colors.muted }}>Je logo staat bovenaan elk certificaat. Een PNG met transparante achtergrond werkt het mooist.</T>
+          {logo ? (
+            <View style={styles.logoBox} testID="settings-logo-preview">
+              <Image source={{ uri: fileUrl(logo) }} style={styles.logo} contentFit="contain" cachePolicy="memory-disk" accessibilityLabel="Huidig logo" />
+            </View>
+          ) : (
+            <View style={[styles.logoBox, styles.logoEmpty]} testID="settings-logo-empty">
+              <Icon name="award" size={28} color={colors.muted} />
+              <T variant="caption">Nog geen logo – certificaten gebruiken de standaard opmaak</T>
+            </View>
+          )}
+          <Button
+            title={logo ? "Ander logo kiezen" : "Logo kiezen"}
+            icon="image"
+            variant={logo ? "secondary" : "primary"}
+            onPress={() => onChoosePhoto("logo")}
+            loading={upload.isPending && upload.variables?.kind === "logo"}
+            testID="settings-choose-logo-button"
+          />
+          {logo ? (
+            <Button title="Logo verwijderen" icon="image-off" variant="ghost" onPress={() => setConfirmRemove("logo")} testID="settings-remove-logo-button" />
+          ) : null}
+        </View>
+
+        {settings.data ? <ReminderCard settings={settings.data} /> : null}
 
         <View style={styles.card}>
           <T variant="label" style={styles.cardTitle}>
@@ -186,7 +227,7 @@ export default function SettingsScreen() {
 
       <Sheet visible={permSheet === "explain"} onClose={() => setPermSheet(null)} title="Toegang tot je foto's" testID="photo-permission-sheet">
         <View style={{ gap: space.lg }}>
-          <T>Om een foto van je zaak als achtergrond te gebruiken, vragen we toegang tot je fotobibliotheek. We gebruiken alleen de foto die je kiest.</T>
+          <T>{"Om een afbeelding uit je fotobibliotheek te kiezen (achtergrond of logo), vragen we toegang. We gebruiken alleen de afbeelding die je kiest."}</T>
           <Button title="Doorgaan" onPress={requestPermission} testID="photo-permission-continue" />
           <Button title="Niet nu" variant="ghost" onPress={() => setPermSheet(null)} testID="photo-permission-cancel" />
         </View>
@@ -207,14 +248,18 @@ export default function SettingsScreen() {
         </View>
       </Sheet>
       <ConfirmSheet
-        visible={confirmRemove}
-        title="Standaard achtergrond gebruiken?"
-        message="Je eigen foto wordt verwijderd als achtergrond. Je kunt later altijd een nieuwe kiezen."
-        confirmLabel="Foto verwijderen"
+        visible={!!confirmRemove}
+        title={confirmRemove === "logo" ? "Logo verwijderen?" : "Standaard achtergrond gebruiken?"}
+        message={
+          confirmRemove === "logo"
+            ? "Certificaten krijgen weer de standaard opmaak zonder logo."
+            : "Je eigen foto wordt verwijderd als achtergrond. Je kunt later altijd een nieuwe kiezen."
+        }
+        confirmLabel={confirmRemove === "logo" ? "Logo verwijderen" : "Foto verwijderen"}
         confirmIcon="image-off"
         loading={remove.isPending}
-        onClose={() => setConfirmRemove(false)}
-        onConfirm={() => remove.mutate()}
+        onClose={() => setConfirmRemove(null)}
+        onConfirm={() => confirmRemove && remove.mutate(confirmRemove)}
       />
       <ConfirmSheet
         visible={confirmLogout}
@@ -247,6 +292,18 @@ const useStyles = makeStyles((c) => ({
   cardTitle: { color: c.muted, textTransform: "uppercase", letterSpacing: 0.8 },
   infoRow: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 32 },
   preview: { height: 160, borderRadius: radius.md, overflow: "hidden", backgroundColor: c.surfaceTertiary },
+  logoBox: {
+    height: 120,
+    borderRadius: radius.md,
+    backgroundColor: c.surfaceTertiary,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: space.md,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  logoEmpty: { gap: space.sm, borderStyle: "dashed" },
+  logo: { width: "100%", height: "100%" },
   abs: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   previewBadge: {
     position: "absolute",

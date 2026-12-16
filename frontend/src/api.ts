@@ -30,6 +30,7 @@ export type StaffItem = {
   signed_off: boolean;
   signed_at: string | null;
   signed_by: string | null;
+  note: string | null;
 };
 export type StaffDetail = StaffMember & { department: Department; items: StaffItem[] };
 export type DeptStats = {
@@ -43,7 +44,20 @@ export type DeptStats = {
   completed_staff: number;
 };
 export type Overview = { company_name: string; total_staff: number; overall_percent: number; departments: DeptStats[] };
-export type Settings = { company_name: string; email: string; background_url: string | null };
+export type ReminderSettings = {
+  enabled: boolean;
+  frequency: "daily" | "weekly";
+  weekday: number; // 0 = maandag
+  time: string; // "HH:MM"
+  timezone: string;
+};
+export type Settings = {
+  company_name: string;
+  email: string;
+  background_url: string | null;
+  logo_url: string | null;
+  reminders: ReminderSettings;
+};
 
 export class ApiError extends Error {
   status: number;

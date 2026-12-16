@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 
 import { Sheet } from "@/src/components/sheet";
 import { Button, Icon, IconName, T, TextField } from "@/src/components/ui";
@@ -160,7 +160,7 @@ export function TextSheet({
             autoFocus
             multiline={multiline}
             maxLength={maxLength}
-            style={multiline ? { minHeight: 110, textAlignVertical: "top" } : undefined}
+            style={multiline ? [{ minHeight: 110, textAlignVertical: "top" }, Platform.OS === "web" ? ({ outlineStyle: "none" } as any) : null] : undefined}
             returnKeyType={multiline ? "default" : "done"}
             onSubmitEditing={multiline ? undefined : submit}
           />

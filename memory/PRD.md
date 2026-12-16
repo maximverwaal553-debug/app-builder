@@ -34,9 +34,13 @@ Expo mobile app (FastAPI + MongoDB + Expo/React Native), Dutch UI. A horeca mana
 - Certificaat bij afronding: DONE (2026-12-15)
   - completed_at (last sign-off date) when 100%; staff page shows "Volledig opgeleid!" card + Certificaat button → A4 landscape PDF (expo-print) shared via share sheet (expo-sharing); web preview opens print dialog
   - Disappears when % drops below 100; "Opgeleid" badge on Personeel cards
-- Phase 3 – Pushmeldingen (reminders): NOT STARTED (later)
+- Phase 3 – Herinneringen, Logo op certificaat, Notities per taak: DONE (2026-12-15)
+  - Reminders via Emergent-managed push relay (backend/push.py). Instellingen: on/off, Dagelijks/Wekelijks + weekday, time (30-min steps), device timezone; pre-permission sheet + Open Settings when blocked; device token registered on enable and every app open (user id from session)
+  - Backend scheduler loop (every 60s) sends at chosen local time (30-min window), atomic slot claim prevents double sends; message "X medewerkers zijn nog niet volledig opgeleid – ga verder met de inwerklijsten"; skipped when no staff / all trained; tap opens /personeel; POST /api/reminders/test
+  - Company logo upload/remove (Object Storage, PNG ≤600px) → shown on certificate PDF via inline data URI (GET /api/settings/logo/data-uri); fallback = previous design; account deletion soft-deletes logo file
+  - Sign-off notes (max 300) per staff+task: PUT /api/staff/{id}/items/{item_id}/note; shown under item; unticking deletes sign-off+note (confirm when note exists); not on certificate
 
 ## Backlog
-- P1: Phase 3 push reminders
+- Push needs: Publish → Deploy, then builds with APNs key + Google service-account JSON; Android also needs google-services.json from the user
 - Cleanup script: backend/scripts/cleanup_test_accounts.py (keeps manager@dehaven.nl)
 - P2: Push reminders, app icon/splash, export progress (PDF) per medewerker

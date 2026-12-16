@@ -1,10 +1,12 @@
 import asyncio
+import base64
 import logging
 import os
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
+from zoneinfo import ZoneInfo
 
 import bcrypt
 import jwt
@@ -24,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.cors import CORSMiddleware
 
 from emailer import send_email
+from push import register_push_device, send_push
 from storage import APP_NAME, get_object, put_object
 
 ROOT_DIR = Path(__file__).parent
@@ -84,6 +87,8 @@ class Company(BaseDocument):
     name: str
     created_at: str
     background_path: Optional[str] = None
+    logo_path: Optional[str] = None
+    reminders: Optional[dict] = None
 
 
 class User(BaseDocument):
@@ -133,6 +138,7 @@ class Signoff(BaseDocument):
     item_id: PyObjectId
     signed_at: str
     signed_by: str
+    note: Optional[str] = None
 
 
 class FileRecord(BaseDocument):
@@ -711,6 +717,7 @@ class StaffItemOut(BaseModel):
     signed_off: bool
     signed_at: Optional[str] = None
     signed_by: Optional[str] = None
+    note: Optional[str] = None
 
 
 class StaffDetailOut(StaffOut):
@@ -774,6 +781,7 @@ async def staff_detail_out(s: Staff, cid: str) -> StaffDetailOut:
             id=i.id, title=i.title, order=i.order, signed_off=i.id in signoffs,
             signed_at=signoffs[i.id].signed_at if i.id in signoffs else None,
             signed_by=signoffs[i.id].signed_by if i.id in signoffs else None,
+            note=signoffs[i.id].note if i.id in signoffs else None,
         )
         for i in items
     ]
@@ -845,6 +853,24 @@ async def toggle_item(staff_id: str, item_id: str, body: ToggleIn, user: Current
     return await staff_detail_out(s, user.company_id)
 
 
+class NoteIn(BaseModel):
+    note: str = Field(max_length=300)
+
+
+@api.put("/staff/{staff_id}/items/{item_id}/note", response_model=StaffDetailOut)
+async def set_signoff_note(staff_id: str, item_id: str, body: NoteIn, user: CurrentUser = Depends(get_current_user)):
+    s = await get_own_staff(staff_id, user.company_id)
+    if not ObjectId.is_valid(item_id):
+        raise HTTPException(404, "Taak niet gevonden")
+    note = body.note.strip() or None
+    res = await db.signoffs.update_one(
+        {"company_id": ObjectId(user.company_id), "staff_id": ObjectId(s.id), "item_id": ObjectId(item_id)}, {"$set": {"note": note}}
+    )
+    if not res.matched_count:
+        raise HTTPException(400, "Teken de taak eerst af om een notitie toe te voegen")
+    return await staff_detail_out(s, user.company_id)
+
+
 # ---------- Overview ----------
 class DeptStats(BaseModel):
     id: str
@@ -884,21 +910,45 @@ async def overview(user: CurrentUser = Depends(get_current_user)):
     )
 
 
-# ---------- Settings: background photo ----------
+# ---------- Settings: background photo, logo, reminders ----------
 IMAGE_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+IMAGE_KINDS = {"background": ("background_path", "backgrounds"), "logo": ("logo_path", "logos")}
+
+
+class ReminderSettings(BaseModel):
+    enabled: bool = False
+    frequency: Literal["daily", "weekly"] = "weekly"
+    weekday: int = Field(default=0, ge=0, le=6)  # 0 = maandag
+    time: str = Field(default="09:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    timezone: str = "Europe/Amsterdam"
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_tz(cls, v: str) -> str:
+        try:
+            ZoneInfo(v)
+        except Exception:
+            raise ValueError("Onbekende tijdzone")
+        return v
 
 
 class SettingsOut(BaseModel):
     company_name: str
     email: str
     background_url: Optional[str] = None
+    logo_url: Optional[str] = None
+    reminders: ReminderSettings
 
 
 async def settings_out(user: CurrentUser) -> SettingsOut:
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
-    url = f"/api/files/{company.background_path}" if company.background_path else None
-    return SettingsOut(company_name=company.name, email=user.email, background_url=url)
+    return SettingsOut(
+        company_name=company.name, email=user.email,
+        background_url=f"/api/files/{company.background_path}" if company.background_path else None,
+        logo_url=f"/api/files/{company.logo_path}" if company.logo_path else None,
+        reminders=ReminderSettings(**company.reminders) if company.reminders else ReminderSettings(),
+    )
 
 
 @api.get("/settings", response_model=SettingsOut)
@@ -906,47 +956,186 @@ async def get_settings(user: CurrentUser = Depends(get_current_user)):
     return await settings_out(user)
 
 
-@api.post("/settings/background", response_model=SettingsOut)
-async def upload_background(file: UploadFile = File(...), user: CurrentUser = Depends(get_current_user)):
+async def store_company_image(kind: str, file: UploadFile, user: CurrentUser) -> SettingsOut:
+    field, folder = IMAGE_KINDS[kind]
     content_type = (file.content_type or "").lower()
     if content_type not in IMAGE_TYPES:
-        raise HTTPException(415, "Kies een foto (JPG, PNG of WEBP)")
+        raise HTTPException(415, "Kies een afbeelding (JPG, PNG of WEBP)")
     data = await file.read()
     if len(data) > MAX_IMAGE_BYTES:
-        raise HTTPException(413, "De foto is te groot (maximaal 10 MB)")
-    path = f"{APP_NAME}/backgrounds/{user.company_id}/{uuid.uuid4()}.{IMAGE_TYPES[content_type]}"
+        raise HTTPException(413, "De afbeelding is te groot (maximaal 10 MB)")
+    path = f"{APP_NAME}/{folder}/{user.company_id}/{uuid.uuid4()}.{IMAGE_TYPES[content_type]}"
     try:
         result = await run_in_threadpool(put_object, path, data, content_type)
     except requests.HTTPError as exc:
         code = exc.response.status_code if exc.response is not None else 0
-        logging.getLogger(__name__).error("background upload failed: %s", code)
+        logging.getLogger(__name__).error("%s upload failed: %s", kind, code)
         if code == 402:
             raise HTTPException(402, "Opslag is tijdelijk niet beschikbaar. Probeer het later opnieuw.")
         raise HTTPException(502, "Uploaden mislukt. Probeer het later opnieuw.")
     except Exception as exc:
-        logging.getLogger(__name__).error("background upload failed: %s", type(exc).__name__)
+        logging.getLogger(__name__).error("%s upload failed: %s", kind, type(exc).__name__)
         raise HTTPException(502, "Uploaden mislukt. Probeer het later opnieuw.")
     rec = FileRecord(
-        company_id=user.company_id, storage_path=result["path"], original_filename=file.filename or "achtergrond",
+        company_id=user.company_id, storage_path=result["path"], original_filename=file.filename or kind,
         content_type=content_type, size=result.get("size", len(data)), created_at=now_iso(),
     )
     await db.files.insert_one(rec.to_mongo())
-    cid = ObjectId(user.company_id)
-    old = await db.companies.find_one({"_id": cid}, {"background_path": 1})
-    if old and old.get("background_path"):
-        await db.files.update_one({"company_id": cid, "storage_path": old["background_path"]}, {"$set": {"is_deleted": True}})
-    await db.companies.update_one({"_id": cid}, {"$set": {"background_path": result["path"]}})
+    await clear_company_image(kind, user.company_id)
+    await db.companies.update_one({"_id": ObjectId(user.company_id)}, {"$set": {field: result["path"]}})
     return await settings_out(user)
+
+
+async def clear_company_image(kind: str, company_id: str) -> None:
+    field, _ = IMAGE_KINDS[kind]
+    cid = ObjectId(company_id)
+    old = await db.companies.find_one({"_id": cid}, {field: 1})
+    if old and old.get(field):
+        await db.files.update_one({"company_id": cid, "storage_path": old[field]}, {"$set": {"is_deleted": True}})
+    await db.companies.update_one({"_id": cid}, {"$set": {field: None}})
+
+
+@api.post("/settings/background", response_model=SettingsOut)
+async def upload_background(file: UploadFile = File(...), user: CurrentUser = Depends(get_current_user)):
+    return await store_company_image("background", file, user)
 
 
 @api.delete("/settings/background", response_model=SettingsOut)
 async def remove_background(user: CurrentUser = Depends(get_current_user)):
-    cid = ObjectId(user.company_id)
-    old = await db.companies.find_one({"_id": cid}, {"background_path": 1})
-    if old and old.get("background_path"):
-        await db.files.update_one({"company_id": cid, "storage_path": old["background_path"]}, {"$set": {"is_deleted": True}})
-    await db.companies.update_one({"_id": cid}, {"$set": {"background_path": None}})
+    await clear_company_image("background", user.company_id)
     return await settings_out(user)
+
+
+@api.post("/settings/logo", response_model=SettingsOut)
+async def upload_logo(file: UploadFile = File(...), user: CurrentUser = Depends(get_current_user)):
+    return await store_company_image("logo", file, user)
+
+
+@api.delete("/settings/logo", response_model=SettingsOut)
+async def remove_logo(user: CurrentUser = Depends(get_current_user)):
+    await clear_company_image("logo", user.company_id)
+    return await settings_out(user)
+
+
+@api.get("/settings/logo/data-uri")
+async def logo_data_uri(user: CurrentUser = Depends(get_current_user)):
+    """The certificate PDF is rendered offline on the phone, so it gets the logo inline."""
+    company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
+    if not company.logo_path:
+        return {"data_uri": None}
+    doc = await db.files.find_one({"company_id": ObjectId(user.company_id), "storage_path": company.logo_path, "is_deleted": False})
+    if not doc:
+        return {"data_uri": None}
+    try:
+        data, _ = await run_in_threadpool(get_object, company.logo_path)
+    except Exception:
+        raise HTTPException(502, "Logo kon niet worden geladen")
+    return {"data_uri": f"data:{doc['content_type']};base64,{base64.b64encode(data).decode()}"}
+
+
+@api.put("/settings/reminders", response_model=SettingsOut)
+async def update_reminders(body: ReminderSettings, user: CurrentUser = Depends(get_current_user)):
+    await db.companies.update_one({"_id": ObjectId(user.company_id)}, {"$set": {"reminders": body.model_dump()}})
+    return await settings_out(user)
+
+
+# ---------- Reminders: push via Emergent relay ----------
+class PushRegisterIn(BaseModel):
+    platform: Literal["ios", "android"]
+    device_token: str = Field(min_length=10, max_length=4096)
+
+
+@api.post("/push/register", status_code=201)
+async def push_register(body: PushRegisterIn, user: CurrentUser = Depends(get_current_user)):
+    # user_id comes from the session, never from the client.
+    await register_push_device(user.id, body.platform, body.device_token)
+    return {"status": "registered"}
+
+
+async def untrained_count(company_id: str) -> tuple[int, int]:
+    rows = await staff_list_out(company_id)
+    return sum(1 for r in rows if not r.completed_at), len(rows)
+
+
+def reminder_message(untrained: int) -> str:
+    if untrained == 1:
+        return "1 medewerker is nog niet volledig opgeleid – ga verder met de inwerklijsten."
+    return f"{untrained} medewerkers zijn nog niet volledig opgeleid – ga verder met de inwerklijsten."
+
+
+async def send_company_reminder(company_id: str, slot: Optional[str] = None) -> str:
+    untrained, total = await untrained_count(company_id)
+    if total == 0:
+        return "no_staff"
+    if untrained == 0:
+        return "all_trained"
+    users = [str(u["_id"]) for u in await db.users.find({"company_id": ObjectId(company_id)}, {"_id": 1}).to_list(100)]
+    await send_push(
+        users,
+        {"title": "Horeca Checklijst", "message": reminder_message(untrained), "action_url": "/personeel"},
+        idempotency_key=f"reminder-{company_id}-{slot}" if slot else None,
+    )
+    return "sent"
+
+
+@api.post("/reminders/test")
+async def test_reminder(user: CurrentUser = Depends(get_current_user)):
+    try:
+        status = await send_company_reminder(user.company_id)
+    except HTTPException as exc:
+        return {"status": "error", "message": exc.detail}
+    except Exception as exc:
+        logging.getLogger(__name__).warning("test reminder failed: %s", exc)
+        return {"status": "error", "message": "Versturen mislukt"}
+    untrained, _ = await untrained_count(user.company_id)
+    messages = {
+        "sent": "Testherinnering verstuurd.",
+        "no_staff": "Geen herinnering: je hebt nog geen medewerkers.",
+        "all_trained": "Geen herinnering nodig: iedereen is volledig opgeleid.",
+    }
+    return {"status": status, "message": messages[status], "preview": reminder_message(untrained) if untrained else None}
+
+
+def reminder_slot(r: ReminderSettings, now_utc: datetime) -> Optional[str]:
+    """Return a unique slot id if a reminder is due now (within 30 min after the chosen time), else None."""
+    local = now_utc.astimezone(ZoneInfo(r.timezone))
+    if r.frequency == "weekly" and local.weekday() != r.weekday:
+        return None
+    hh, mm = map(int, r.time.split(":"))
+    due = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if not (due <= local < due + timedelta(minutes=30)):
+        return None
+    return f"{r.frequency}-{local.date().isoformat()}"
+
+
+async def reminder_tick() -> None:
+    now = datetime.now(timezone.utc)
+    async for c in db.companies.find({"reminders.enabled": True}, {"_id": 1, "reminders": 1, "reminder_last_slot": 1}):
+        try:
+            r = ReminderSettings(**c["reminders"])
+            slot = reminder_slot(r, now)
+            if not slot or c.get("reminder_last_slot") == slot:
+                continue
+            # Claim the slot atomically so a restart or second worker never double-sends.
+            claimed = await db.companies.update_one(
+                {"_id": c["_id"], "reminder_last_slot": {"$ne": slot}}, {"$set": {"reminder_last_slot": slot}}
+            )
+            if claimed.modified_count:
+                try:
+                    status = await send_company_reminder(str(c["_id"]), slot)
+                except Exception:
+                    # Release the claim so the next tick (still inside the 30-min window) retries.
+                    await db.companies.update_one({"_id": c["_id"], "reminder_last_slot": slot}, {"$set": {"reminder_last_slot": None}})
+                    raise
+                logging.getLogger(__name__).info("reminder %s for %s: %s", slot, c["_id"], status)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("reminder failed for %s: %s", c["_id"], exc)
+
+
+async def reminder_loop() -> None:
+    while True:
+        await reminder_tick()
+        await asyncio.sleep(60)
 
 
 # expo-image on web renders a plain <img> that cannot send headers, so also accept ?auth=<token>.
@@ -976,11 +1165,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(level
 async def start_index_build():
     await migrate_legacy_departments()
     app.state.index_task = asyncio.create_task(ensure_indexes())
+    app.state.reminder_task = asyncio.create_task(reminder_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
     app.state.index_task.cancel()
+    app.state.reminder_task.cancel()
     with suppress(asyncio.CancelledError):
         await app.state.index_task
     client.close()

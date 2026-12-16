@@ -13,6 +13,7 @@ import { useAuth } from "@/src/auth";
 import { DepartmentPicker } from "@/src/components/department-picker";
 import { NoteCard } from "@/src/components/note-card";
 import { ScreenBackground } from "@/src/components/screen-background";
+import { TextSheet } from "@/src/components/edit-sheets";
 import { ConfirmSheet, Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
 import { Button, DeptBadge, ErrorState, Icon, ProgressBar, T, useDeptColors } from "@/src/components/ui";
@@ -43,7 +44,9 @@ export default function StaffDetailScreen() {
       const prev = qc.getQueryData<StaffDetail>(key);
       if (prev) {
         const items = prev.items.map((i) =>
-          i.id === item.id ? { ...i, signed_off: !i.signed_off, signed_at: !i.signed_off ? new Date().toISOString() : null } : i,
+          i.id === item.id
+            ? { ...i, signed_off: !i.signed_off, signed_at: !i.signed_off ? new Date().toISOString() : null, note: i.signed_off ? null : i.note }
+            : i,
         );
         const completed = items.filter((i) => i.signed_off).length;
         qc.setQueryData<StaffDetail>(key, {
@@ -97,12 +100,30 @@ export default function StaffDetailScreen() {
     onError: (e: Error) => toast(e.message, "error"),
   });
 
+  const [noteItem, setNoteItem] = useState<StaffItem | null>(null);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [untickItem, setUntickItem] = useState<StaffItem | null>(null);
+  const saveNote = useMutation({
+    mutationFn: ({ item, note }: { item: StaffItem; note: string }) =>
+      api<StaffDetail>(`/staff/${id}/items/${item.id}/note`, { method: "PUT", body: { note } }),
+    onSuccess: (d, { note }) => {
+      qc.setQueryData(key, d);
+      setNoteItem(null);
+      toast(note ? "Notitie opgeslagen" : "Notitie verwijderd");
+    },
+    onError: (e: Error) => setNoteError(e.message),
+  });
+
   const data = q.data;
   const accent = useDeptColors(data?.department.color ?? 0).fg;
 
   if (!authLoading && !user) return <Redirect href="/login" />;
 
-  const onToggle = (item: StaffItem) => {
+  const onToggle = (item: StaffItem, confirmed = false) => {
+    if (item.signed_off && item.note && !confirmed) {
+      setUntickItem(item);
+      return;
+    }
     if (Platform.OS !== "web") Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     toggle.mutate(item);
   };
@@ -180,7 +201,8 @@ export default function StaffDetailScreen() {
                   onPress={async () => {
                     setCertLoading(true);
                     try {
-                      await shareCertificate(data, user?.company_name ?? "");
+                      const logo = await api<{ data_uri: string | null }>("/settings/logo/data-uri").catch(() => ({ data_uri: null }));
+                      await shareCertificate(data, user?.company_name ?? "", logo.data_uri);
                     } catch {
                       toast("Certificaat maken mislukt. Probeer het opnieuw.", "error");
                     } finally {
@@ -218,6 +240,10 @@ export default function StaffDetailScreen() {
               last={index === data.items.length - 1}
               accent={accent}
               onPress={() => onToggle(item)}
+              onNote={() => {
+                setNoteError(null);
+                setNoteItem(item);
+              }}
             />
           )}
           ListFooterComponent={
@@ -241,6 +267,33 @@ export default function StaffDetailScreen() {
         loading={del.isPending}
         onClose={() => setConfirmDelete(false)}
         onConfirm={() => del.mutate()}
+      />
+      <TextSheet
+        visible={!!noteItem}
+        onClose={() => setNoteItem(null)}
+        title="Notitie bij aftekening"
+        label={noteItem?.title ?? "Notitie"}
+        placeholder="Bijv. Goed gedaan, nog letten op snelheid"
+        initialValue={noteItem?.note ?? ""}
+        multiline
+        allowEmpty
+        maxLength={300}
+        loading={saveNote.isPending}
+        error={noteError}
+        onSubmit={(note) => noteItem && saveNote.mutate({ item: noteItem, note })}
+        testID="signoff-note-sheet"
+      />
+      <ConfirmSheet
+        visible={!!untickItem}
+        title="Aftekening ongedaan maken?"
+        message={`De aftekening van “${untickItem?.title ?? ""}” en de notitie worden verwijderd.`}
+        confirmLabel="Ongedaan maken"
+        confirmIcon="x"
+        onClose={() => setUntickItem(null)}
+        onConfirm={() => {
+          if (untickItem) onToggle(untickItem, true);
+          setUntickItem(null);
+        }}
       />
       <Sheet visible={moving} onClose={() => setMoving(false)} title="Afdeling wijzigen" testID="move-department-sheet">
         <View style={{ gap: space.lg }}>
@@ -304,52 +357,74 @@ function ChecklistRow({
   last,
   accent,
   onPress,
+  onNote,
 }: {
   item: StaffItem;
   first: boolean;
   last: boolean;
   accent: string;
   onPress: () => void;
+  onNote: () => void;
 }) {
   const styles = useStyles();
   const { colors } = useTheme();
   const date = item.signed_at ? dayjs(item.signed_at).format("D MMM YYYY, HH:mm") : null;
   return (
-    <Pressable
-      testID={`checklist-item-${item.id}`}
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked: item.signed_off }}
-      accessibilityLabel={item.title}
-      accessibilityHint={item.signed_off ? `Afgetekend op ${date}. Tik om af te vinken ongedaan te maken.` : "Tik om af te tekenen"}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.row,
-        first && styles.rowFirst,
-        last && styles.rowLast,
-        pressed && { backgroundColor: colors.surfaceTertiary },
-      ]}
-    >
-      <View
-        testID={`checklist-item-checkbox-${item.id}`}
-        style={[styles.box, item.signed_off && { backgroundColor: accent, borderColor: accent }]}
+    <View style={[styles.row, first && styles.rowFirst, last && styles.rowLast]}>
+      <Pressable
+        testID={`checklist-item-${item.id}`}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: item.signed_off }}
+        accessibilityLabel={item.title}
+        accessibilityHint={item.signed_off ? `Afgetekend op ${date}. Tik om af te vinken ongedaan te maken.` : "Tik om af te tekenen"}
+        onPress={onPress}
+        style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.7 }]}
       >
-        {item.signed_off ? <Icon name="check" size={20} color={colors.onBrandPrimary} /> : null}
-      </View>
-      <View style={{ flex: 1, gap: 2 }}>
-        <T variant="bodyStrong" style={item.signed_off ? { color: colors.onSurfaceTertiary } : undefined}>
-          {item.title}
-        </T>
-        <T variant="caption" testID={`checklist-item-date-${item.id}`} style={item.signed_off ? { color: colors.success } : undefined}>
-          {item.signed_off ? `Afgetekend op ${date}` : "Nog niet afgetekend"}
-        </T>
-      </View>
-    </Pressable>
+        <View
+          testID={`checklist-item-checkbox-${item.id}`}
+          style={[styles.box, item.signed_off && { backgroundColor: accent, borderColor: accent }]}
+        >
+          {item.signed_off ? <Icon name="check" size={20} color={colors.onBrandPrimary} /> : null}
+        </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <T variant="bodyStrong" style={item.signed_off ? { color: colors.onSurfaceTertiary } : undefined}>
+            {item.title}
+          </T>
+          <T variant="caption" testID={`checklist-item-date-${item.id}`} style={item.signed_off ? { color: colors.success } : undefined}>
+            {item.signed_off ? `Afgetekend op ${date}` : "Nog niet afgetekend"}
+          </T>
+          {item.signed_off && item.note ? (
+            <View style={styles.noteBox}>
+              <Icon name="sticky-note" size={14} color={colors.warning} />
+              <T variant="caption" style={styles.noteText} testID={`checklist-item-note-${item.id}`}>
+                {item.note}
+              </T>
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+      {item.signed_off ? (
+        <Pressable
+          testID={`checklist-item-note-button-${item.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={item.note ? `Notitie bij ${item.title} bewerken` : `Notitie toevoegen bij ${item.title}`}
+          onPress={onNote}
+          style={({ pressed }) => [styles.noteBtn, pressed && { backgroundColor: colors.surfaceTertiary }]}
+        >
+          <Icon name={item.note ? "pencil" : "sticky-note"} size={20} color={colors.muted} />
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
 const useStyles = makeStyles((c) => ({
   root: { flex: 1, backgroundColor: c.surface },
   deptRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  rowMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: space.lg, paddingVertical: space.md, minHeight: 64 },
+  noteBox: { flexDirection: "row", gap: space.xs, alignItems: "flex-start", marginTop: space.xs, backgroundColor: c.dept3Tint, borderRadius: radius.sm, padding: space.sm },
+  noteText: { flex: 1, color: c.onSurfaceTertiary, fontStyle: "italic" },
+  noteBtn: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", marginRight: -space.sm },
   cert: { backgroundColor: c.brandPrimary, borderRadius: radius.lg, padding: space.lg, gap: space.lg },
   certHead: { flexDirection: "row", alignItems: "center", gap: space.md },
   certSeal: {
@@ -409,10 +484,9 @@ const useStyles = makeStyles((c) => ({
   row: {
     flexDirection: "row",
     alignItems: "center",
-    gap: space.lg,
+    gap: space.sm,
     minHeight: 64,
     paddingHorizontal: space.lg,
-    paddingVertical: space.md,
     backgroundColor: c.surfaceSecondary,
     borderLeftWidth: 1,
     borderRightWidth: 1,
