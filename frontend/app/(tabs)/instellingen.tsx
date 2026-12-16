@@ -2,8 +2,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Image } from "expo-image";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
-import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useState } from "react";
 import { Linking, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -11,6 +11,8 @@ import { api, ApiError, BACKEND_URL, fileUrl, getAuthToken, Settings } from "@/s
 import { useAuth } from "@/src/auth";
 import { ChangePasswordSheet, DeleteAccountSheet } from "@/src/components/account-sheets";
 import { TextSheet } from "@/src/components/edit-sheets";
+import { PlanCard } from "@/src/components/plan-card";
+import { StaffPermissionCard } from "@/src/components/staff-permission-card";
 import { RecentlyDeletedCard } from "@/src/components/recently-deleted-card";
 import { TeamCard } from "@/src/components/team-card";
 import { ReminderCard } from "@/src/components/reminder-card";
@@ -43,6 +45,12 @@ export default function SettingsScreen() {
   const [deleteAccount, setDeleteAccount] = useState(false);
   const [editName, setEditName] = useState(false);
   const isOwner = user?.role === "owner";
+  // Roles can change (hoofdgebruiker overgedragen): refresh the logged-in user whenever Instellingen opens.
+  useFocusEffect(
+    useCallback(() => {
+      api<NonNullable<typeof user>>("/auth/me").then(setUser).catch(() => {});
+    }, [setUser]),
+  );
 
   const saveName = useMutation({
     mutationFn: (name: string) => api<NonNullable<typeof user>>("/auth/me", { method: "PATCH", body: { name } }),
@@ -142,7 +150,7 @@ export default function SettingsScreen() {
           </View>
           <View style={styles.infoRow}>
             <Icon name="mail" size={20} color={colors.brandPrimary} />
-            <T style={styles.shrink} numberOfLines={1} ellipsizeMode="middle" testID="settings-email">
+            <T style={styles.shrink} numberOfLines={1} ellipsizeMode="tail" testID="settings-email">
               {user?.email}
             </T>
           </View>
@@ -166,6 +174,8 @@ export default function SettingsScreen() {
           </Pressable>
         </View>
 
+        <PlanCard />
+        {isOwner ? <StaffPermissionCard /> : null}
         <TeamCard />
         <RecentlyDeletedCard />
 

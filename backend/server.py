@@ -102,6 +102,7 @@ class Company(BaseDocument):
     logo_path: Optional[str] = None
     reminders: Optional[dict] = None
     invite_code: Optional[str] = None
+    plan: Literal["free", "plan75", "unlimited"] = "free"
 
 
 class User(BaseDocument):
@@ -284,6 +285,21 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
 
 def current_user(user: "User", company: "Company") -> CurrentUser:
     return CurrentUser(id=user.id, email=user.email, company_id=user.company_id, company_name=company.name, role=user.role, name=user.name)
+
+
+async def require_owner_tasks(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if user.role != "owner":
+        raise HTTPException(403, "Alleen de hoofdgebruiker kan taken en afdelingen wijzigen")
+    return user
+
+
+async def require_staff_manager(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if user.role == "owner":
+        return user
+    c = await db.companies.find_one({"_id": ObjectId(user.company_id)}, {"managers_manage_staff": 1})
+    if not (c or {}).get("managers_manage_staff"):
+        raise HTTPException(403, "Alleen de hoofdgebruiker kan medewerkers beheren")
+    return user
 
 
 async def require_owner(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
@@ -512,6 +528,41 @@ async def remove_member(member_id: str, user: CurrentUser = Depends(require_owne
     return await team_out(user.company_id)
 
 
+class MakeOwnerIn(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+@api.post("/team/{member_id}/make-owner", response_model=TeamOut)
+async def make_owner(member_id: str, body: MakeOwnerIn, user: CurrentUser = Depends(require_owner)):
+    """Transfer the Eigenaar role. A company lock prevents two concurrent transfers; the target is promoted only if it is
+    still an active leidinggevende of this company, and the old owner is demoted right after (rolled back on failure)."""
+    me = await db.users.find_one({"_id": ObjectId(user.id)})
+    if not await run_in_threadpool(check_pw, body.password, me["password_hash"]):
+        raise HTTPException(400, "Wachtwoord klopt niet")
+    if not ObjectId.is_valid(member_id) or member_id == user.id:
+        raise HTTPException(404, "Leidinggevende niet gevonden")
+    cid = ObjectId(user.company_id)
+    stale = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+    lock = await db.companies.update_one(
+        {"_id": cid, "$or": [{"owner_lock": None}, {"owner_lock": {"$lt": stale}}]}, {"$set": {"owner_lock": now_iso()}}
+    )
+    if not lock.modified_count:
+        raise HTTPException(409, "Er wordt al een hoofdgebruiker overgedragen. Probeer het zo opnieuw.")
+    try:
+        promoted = await db.users.update_one(
+            {"_id": ObjectId(member_id), "company_id": cid, "role": "manager", "removed_at": None}, {"$set": {"role": "owner"}}
+        )
+        if not promoted.modified_count:
+            raise HTTPException(404, "Leidinggevende niet gevonden")
+        demoted = await db.users.update_one({"_id": ObjectId(user.id), "company_id": cid, "role": "owner"}, {"$set": {"role": "manager"}})
+        if not demoted.modified_count:
+            await db.users.update_one({"_id": ObjectId(member_id)}, {"$set": {"role": "manager"}})
+            raise HTTPException(409, "Overdragen is niet gelukt. Probeer het opnieuw.")
+    finally:
+        await db.companies.update_one({"_id": cid}, {"$set": {"owner_lock": None}})
+    return await team_out(user.company_id)
+
+
 @api.post("/team/{member_id}/restore", response_model=TeamOut)
 async def restore_member(member_id: str, user: CurrentUser = Depends(require_owner)):
     doc = await db.users.find_one(
@@ -544,7 +595,7 @@ async def migrate_roles() -> None:
 @api.post("/auth/login", response_model=AuthOut)
 async def login(body: LoginIn):
     doc = await db.users.find_one({"email": body.email.lower()})
-    if not doc or doc.get("removed_at") or not bcrypt.checkpw(body.password.encode(), doc["password_hash"].encode()):
+    if not doc or doc.get("removed_at") or not await run_in_threadpool(check_pw, body.password, doc["password_hash"]):
         raise HTTPException(401, "Onjuist e-mailadres of wachtwoord")
     user = User.from_mongo(doc)
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
@@ -581,6 +632,13 @@ class DeleteAccountIn(BaseModel):
     password: str
 
 
+BACKGROUND_TASKS: set[asyncio.Task] = set()
+
+
+def check_pw(pw: str, hashed: str) -> bool:
+    return bcrypt.checkpw(pw.encode(), hashed.encode())
+
+
 def hash_pw(pw: str) -> str:
     return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
 
@@ -615,7 +673,9 @@ async def forgot_password(body: ForgotIn):
     doc = await db.users.find_one({"email": body.email.lower(), "removed_at": None})
     if doc:
         # Work happens in the background so response time never reveals whether an account exists.
-        asyncio.create_task(issue_reset_code(User.from_mongo(doc)))
+        task = asyncio.create_task(issue_reset_code(User.from_mongo(doc)))
+        BACKGROUND_TASKS.add(task)  # keep a strong reference so the email task is never garbage-collected
+        task.add_done_callback(BACKGROUND_TASKS.discard)
     return generic
 
 
@@ -656,12 +716,12 @@ async def reset_password(body: ResetIn):
     reset = PasswordReset.from_mongo(rdoc)
     if reset.expires_at < now_iso() or reset.attempts >= RESET_MAX_ATTEMPTS:
         raise invalid
-    if not bcrypt.checkpw(body.code.encode(), reset.code_hash.encode()):
+    if not await run_in_threadpool(check_pw, body.code, reset.code_hash):
         await db.password_resets.update_one({"_id": ObjectId(reset.id)}, {"$inc": {"attempts": 1}})
         raise invalid
     await db.password_resets.update_one({"_id": ObjectId(reset.id)}, {"$set": {"used": True}})
     version = user.token_version + 1
-    await db.users.update_one({"_id": ObjectId(user.id)}, {"$set": {"password_hash": hash_pw(body.new_password), "token_version": version}})
+    await db.users.update_one({"_id": ObjectId(user.id)}, {"$set": {"password_hash": await run_in_threadpool(hash_pw, body.new_password), "token_version": version}})
     user.token_version = version
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
     return AuthOut(token=make_token(user.id, user.company_id, version), user=current_user(user, company))
@@ -670,17 +730,17 @@ async def reset_password(body: ResetIn):
 @api.post("/auth/change-password", response_model=AuthOut)
 async def change_password(body: ChangePasswordIn, user: CurrentUser = Depends(get_current_user)):
     u = User.from_mongo(await db.users.find_one({"_id": ObjectId(user.id)}))
-    if not bcrypt.checkpw(body.current_password.encode(), u.password_hash.encode()):
+    if not await run_in_threadpool(check_pw, body.current_password, u.password_hash):
         raise HTTPException(400, "Je huidige wachtwoord klopt niet")
     version = u.token_version + 1
-    await db.users.update_one({"_id": ObjectId(u.id)}, {"$set": {"password_hash": hash_pw(body.new_password), "token_version": version}})
+    await db.users.update_one({"_id": ObjectId(u.id)}, {"$set": {"password_hash": await run_in_threadpool(hash_pw, body.new_password), "token_version": version}})
     return AuthOut(token=make_token(u.id, u.company_id, version), user=user)
 
 
 @api.delete("/account")
 async def delete_account(body: DeleteAccountIn, user: CurrentUser = Depends(get_current_user)):
     u = User.from_mongo(await db.users.find_one({"_id": ObjectId(user.id)}))
-    if not bcrypt.checkpw(body.password.encode(), u.password_hash.encode()):
+    if not await run_in_threadpool(check_pw, body.password, u.password_hash):
         raise HTTPException(400, "Wachtwoord klopt niet")
     if u.role == "owner":
         await purge_company(user.company_id)
@@ -793,7 +853,7 @@ async def list_departments(user: CurrentUser = Depends(get_current_user)):
 
 
 @api.post("/departments", response_model=DepartmentOut)
-async def create_department(body: DepartmentIn, user: CurrentUser = Depends(get_current_user)):
+async def create_department(body: DepartmentIn, user: CurrentUser = Depends(require_owner_tasks)):
     check_icon(body.icon)
     existing = await company_departments(user.company_id)
     if len(existing) >= 20:
@@ -820,7 +880,7 @@ async def get_department(dept_id: str, user: CurrentUser = Depends(get_current_u
 
 
 @api.patch("/departments/{dept_id}", response_model=DepartmentOut)
-async def update_department(dept_id: str, body: DepartmentPatch, user: CurrentUser = Depends(get_current_user)):
+async def update_department(dept_id: str, body: DepartmentPatch, user: CurrentUser = Depends(require_owner_tasks)):
     d = await get_own_department(dept_id, user.company_id)
     check_icon(body.icon)
     changes = body.model_dump(exclude_none=True)
@@ -836,7 +896,7 @@ async def update_department(dept_id: str, body: DepartmentPatch, user: CurrentUs
 
 
 @api.delete("/departments/{dept_id}")
-async def delete_department(dept_id: str, user: CurrentUser = Depends(get_current_user)):
+async def delete_department(dept_id: str, user: CurrentUser = Depends(require_owner_tasks)):
     d = await get_own_department(dept_id, user.company_id)
     cid, did = ObjectId(user.company_id), ObjectId(d.id)
     staff_count = await db.staff.count_documents({"company_id": cid, "department_id": did, "deleted_at": None})
@@ -903,7 +963,7 @@ async def list_items(dept_id: str, user: CurrentUser = Depends(get_current_user)
 
 
 @api.post("/departments/{dept_id}/items", response_model=ChecklistItemOut)
-async def create_item(dept_id: str, body: ItemIn, user: CurrentUser = Depends(get_current_user)):
+async def create_item(dept_id: str, body: ItemIn, user: CurrentUser = Depends(require_owner_tasks)):
     d = await get_own_department(dept_id, user.company_id)
     items = await department_items(user.company_id, d.id)
     if len(items) >= 200:
@@ -914,7 +974,7 @@ async def create_item(dept_id: str, body: ItemIn, user: CurrentUser = Depends(ge
 
 
 @api.patch("/items/{item_id}", response_model=ChecklistItemOut)
-async def update_item(item_id: str, body: ItemIn, user: CurrentUser = Depends(get_current_user)):
+async def update_item(item_id: str, body: ItemIn, user: CurrentUser = Depends(require_owner_tasks)):
     i = await get_own_item(item_id, user.company_id)
     await db.checklist_items.update_one({"_id": ObjectId(i.id), "company_id": ObjectId(user.company_id)}, {"$set": {"title": body.title}})
     i.title = body.title
@@ -922,7 +982,7 @@ async def update_item(item_id: str, body: ItemIn, user: CurrentUser = Depends(ge
 
 
 @api.delete("/items/{item_id}")
-async def delete_item(item_id: str, user: CurrentUser = Depends(get_current_user)):
+async def delete_item(item_id: str, user: CurrentUser = Depends(require_owner_tasks)):
     i = await get_own_item(item_id, user.company_id)
     cid = ObjectId(user.company_id)
     await db.signoffs.delete_many({"company_id": cid, "item_id": ObjectId(i.id)})
@@ -931,7 +991,7 @@ async def delete_item(item_id: str, user: CurrentUser = Depends(get_current_user
 
 
 @api.post("/departments/{dept_id}/items/standard")
-async def add_standard(dept_id: str, user: CurrentUser = Depends(get_current_user)):
+async def add_standard(dept_id: str, user: CurrentUser = Depends(require_owner_tasks)):
     d = await get_own_department(dept_id, user.company_id)
     key = standard_key(d.name)
     if not key:
@@ -940,7 +1000,7 @@ async def add_standard(dept_id: str, user: CurrentUser = Depends(get_current_use
 
 
 @api.put("/departments/{dept_id}/items/order", response_model=list[ChecklistItemOut])
-async def reorder_items(dept_id: str, body: ItemOrderIn, user: CurrentUser = Depends(get_current_user)):
+async def reorder_items(dept_id: str, body: ItemOrderIn, user: CurrentUser = Depends(require_owner_tasks)):
     d = await get_own_department(dept_id, user.company_id)
     items = await department_items(user.company_id, d.id)
     if sorted(body.item_ids) != sorted(i.id for i in items):
@@ -1084,9 +1144,94 @@ async def list_staff(user: CurrentUser = Depends(get_current_user)):
     return await staff_list_out(user.company_id)
 
 
+# ---------- Plan & staff limit ----------
+PLANS = {
+    "free": {"label": "Gratis plan", "limit": 39},
+    "plan75": {"label": "Plan 75", "limit": 74},
+    "unlimited": {"label": "Plan Onbeperkt", "limit": None},
+}
+PRODUCTS = [  # one-time (non-consumable) purchases; ids must match App Store Connect / Google Play / payment provider
+    {"id": "plan75", "plan": "plan75", "title": "Plan 75", "price": "€10", "description": "Tot 74 medewerkers, eenmalige aankoop", "from": ["free"]},
+    {"id": "unlimited", "plan": "unlimited", "title": "Plan Onbeperkt", "price": "€15", "description": "Onbeperkt medewerkers, eenmalige aankoop", "from": ["free"]},
+    {"id": "upgrade_unlimited", "plan": "unlimited", "title": "Upgrade naar Onbeperkt", "price": "€5", "description": "Van Plan 75 naar Onbeperkt (samen €15)", "from": ["plan75"]},
+]
+
+
+async def company_plan(company_id: str) -> str:
+    doc = await db.companies.find_one({"_id": ObjectId(company_id)}, {"plan": 1})
+    return (doc or {}).get("plan") or "free"
+
+
+async def active_staff_count(company_id: str) -> int:
+    return await db.staff.count_documents({"company_id": ObjectId(company_id), "deleted_at": None})
+
+
+async def ensure_staff_capacity(company_id: str) -> None:
+    """Server-side limit: companies already over it keep their staff but cannot add/restore more."""
+    plan = await company_plan(company_id)
+    limit = PLANS[plan]["limit"]
+    if limit is not None and await active_staff_count(company_id) >= limit:
+        raise HTTPException(402, f"Je {PLANS[plan]['label'].lower() if plan == 'free' else PLANS[plan]['label']} heeft ruimte voor {limit} medewerkers.")
+
+
+class ProductOut(BaseModel):
+    id: str
+    title: str
+    price: str
+    description: str
+
+
+class PlanOut(BaseModel):
+    plan: Literal["free", "plan75", "unlimited"]
+    label: str
+    limit: Optional[int]
+    active_staff: int
+    can_purchase: bool
+    products: list[ProductOut]
+
+
+@api.get("/plan", response_model=PlanOut)
+async def get_plan(user: CurrentUser = Depends(get_current_user)):
+    plan = await company_plan(user.company_id)
+    return PlanOut(
+        plan=plan, label=PLANS[plan]["label"], limit=PLANS[plan]["limit"], active_staff=await active_staff_count(user.company_id),
+        can_purchase=True,  # every leidinggevende may upgrade; the plan belongs to the company
+        products=[ProductOut(**{k: p[k] for k in ("id", "title", "price", "description")}) for p in PRODUCTS if plan in p["from"]],
+    )
+
+
+PLAN_RANK = {"free": 0, "plan75": 1, "unlimited": 2}
+
+
+async def set_company_plan(company_id: str, plan: str, source: str) -> None:
+    """Single place that changes a company's plan (purchase verification or the admin script)."""
+    if plan not in PLANS:
+        raise ValueError(f"unknown plan {plan}")
+    await db.companies.update_one(
+        {"_id": ObjectId(company_id)}, {"$set": {"plan": plan, "plan_source": source, "plan_updated_at": now_iso()}}
+    )
+
+
+async def verify_purchases_with_provider(company_id: str) -> Optional[str]:
+    """Ask the payment provider which products this company (app user id = company id) owns; return the best plan.
+    Not connected yet: App Store / Google Play via RevenueCat will be plugged in here."""
+    raise HTTPException(501, "Upgraden via de App Store en Google Play komt binnenkort beschikbaar.")
+
+
+@api.post("/plan/verify", response_model=PlanOut)
+async def verify_plan(user: CurrentUser = Depends(get_current_user)):
+    """Called by the app after a purchase or 'Aankopen herstellen'. The plan is only raised after server-side verification."""
+    verified = await verify_purchases_with_provider(user.company_id)
+    current = await company_plan(user.company_id)
+    if verified and PLAN_RANK[verified] > PLAN_RANK[current]:
+        await set_company_plan(user.company_id, verified, "purchase")
+    return await get_plan(user)
+
+
 @api.post("/staff", response_model=StaffOut)
-async def create_staff(body: StaffIn, user: CurrentUser = Depends(get_current_user)):
+async def create_staff(body: StaffIn, user: CurrentUser = Depends(require_staff_manager)):
     d = await get_own_department(body.department_id, user.company_id)
+    await ensure_staff_capacity(user.company_id)
     s = Staff(company_id=user.company_id, name=body.name, department_id=d.id, created_at=now_iso())
     s.id = str((await db.staff.insert_one(s.to_mongo())).inserted_id)
     total = len((await item_ids_by_dept(user.company_id)).get(d.id, set()))
@@ -1099,7 +1244,7 @@ async def get_staff(staff_id: str, user: CurrentUser = Depends(get_current_user)
 
 
 @api.patch("/staff/{staff_id}", response_model=StaffDetailOut)
-async def update_staff(staff_id: str, body: StaffPatch, user: CurrentUser = Depends(get_current_user)):
+async def update_staff(staff_id: str, body: StaffPatch, user: CurrentUser = Depends(require_staff_manager)):
     s = await get_own_staff(staff_id, user.company_id)
     changes: dict = {}
     if body.name is not None:
@@ -1112,7 +1257,7 @@ async def update_staff(staff_id: str, body: StaffPatch, user: CurrentUser = Depe
 
 
 @api.delete("/staff/{staff_id}")
-async def delete_staff(staff_id: str, user: CurrentUser = Depends(get_current_user)):
+async def delete_staff(staff_id: str, user: CurrentUser = Depends(require_staff_manager)):
     s = await get_own_staff(staff_id, user.company_id)
     # Soft delete: sign-offs stay so the person can be restored within RESTORE_DAYS.
     await db.staff.update_one(
@@ -1126,12 +1271,13 @@ class RestoreStaffIn(BaseModel):
 
 
 @api.post("/staff/{staff_id}/restore", response_model=StaffOut)
-async def restore_staff(staff_id: str, body: RestoreStaffIn, user: CurrentUser = Depends(get_current_user)):
+async def restore_staff(staff_id: str, body: RestoreStaffIn, user: CurrentUser = Depends(require_staff_manager)):
     cid = ObjectId(user.company_id)
     doc = await db.staff.find_one({"_id": ObjectId(staff_id), "company_id": cid, "deleted_at": {"$ne": None}}) if ObjectId.is_valid(staff_id) else None
     if not doc or Staff.from_mongo(doc).deleted_at < restore_cutoff():
         raise HTTPException(404, "Deze medewerker kan niet meer worden teruggezet")
     s = Staff.from_mongo(doc)
+    await ensure_staff_capacity(user.company_id)
     changes: dict = {"deleted_at": None, "deleted_by": None}
     if body.department_id:
         changes["department_id"] = ObjectId((await get_own_department(body.department_id, user.company_id)).id)
@@ -1179,6 +1325,7 @@ class TrashOut(BaseModel):
 
 @api.get("/trash", response_model=TrashOut)
 async def get_trash(user: CurrentUser = Depends(get_current_user)):
+    await purge_expired(user.company_id)
     cid, cutoff = ObjectId(user.company_id), restore_cutoff()
     depts = {d.id: d.name for d in await company_departments(user.company_id)}
     staff = [Staff.from_mongo(d) for d in await db.staff.find({"company_id": cid, "deleted_at": {"$gt": cutoff}}).sort("deleted_at", -1).to_list(500)]
@@ -1199,13 +1346,15 @@ async def get_trash(user: CurrentUser = Depends(get_current_user)):
     )
 
 
-async def purge_expired() -> None:
-    """Permanently delete people that have been in 'Recent verwijderd' longer than RESTORE_DAYS."""
-    cutoff = restore_cutoff()
-    for d in await db.staff.find({"deleted_at": {"$ne": None, "$lt": cutoff}}, {"_id": 1, "company_id": 1}).to_list(1000):
+async def purge_expired(company_id: str) -> None:
+    """Permanently delete this company's people that have been in 'Recent verwijderd' longer than RESTORE_DAYS.
+    Runs only when a leidinggevende of the company opens 'Recent verwijderd' (no automatic background deletion);
+    expired entries are already hidden and can't be restored because every query filters on the cutoff."""
+    cutoff, cid = restore_cutoff(), ObjectId(company_id)
+    for d in await db.staff.find({"company_id": cid, "deleted_at": {"$ne": None, "$lt": cutoff}}, {"_id": 1, "company_id": 1}).to_list(1000):
         await db.signoffs.delete_many({"company_id": d["company_id"], "staff_id": d["_id"]})
         await db.staff.delete_one({"_id": d["_id"]})
-    for d in await db.users.find({"removed_at": {"$ne": None, "$lt": cutoff}, "role": "manager"}, {"_id": 1}).to_list(1000):
+    for d in await db.users.find({"company_id": cid, "removed_at": {"$ne": None, "$lt": cutoff}, "role": "manager"}, {"_id": 1}).to_list(1000):
         await db.password_resets.delete_many({"user_id": d["_id"]})
         await db.users.delete_one({"_id": d["_id"]})
 
@@ -1315,16 +1464,28 @@ class SettingsOut(BaseModel):
     background_url: Optional[str] = None
     logo_url: Optional[str] = None
     reminders: ReminderSettings
+    managers_manage_staff: bool = False
 
 
 async def settings_out(user: CurrentUser) -> SettingsOut:
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
     return SettingsOut(
         company_name=company.name, email=user.email, name=user.name, role=user.role,
+        managers_manage_staff=bool((await db.companies.find_one({"_id": ObjectId(user.company_id)}, {"managers_manage_staff": 1}) or {}).get("managers_manage_staff")),
         background_url=f"/api/files/{company.background_path}" if company.background_path else None,
         logo_url=f"/api/files/{company.logo_path}" if company.logo_path else None,
         reminders=ReminderSettings(**company.reminders) if company.reminders else ReminderSettings(),
     )
+
+
+class StaffPermissionIn(BaseModel):
+    managers_manage_staff: bool
+
+
+@api.put("/settings/staff-permission", response_model=SettingsOut)
+async def set_staff_permission(body: StaffPermissionIn, user: CurrentUser = Depends(require_owner)):
+    await db.companies.update_one({"_id": ObjectId(user.company_id)}, {"$set": {"managers_manage_staff": body.managers_manage_staff}})
+    return await settings_out(user)
 
 
 @api.get("/settings", response_model=SettingsOut)
@@ -1531,10 +1692,6 @@ async def reminder_tick() -> None:
 async def reminder_loop() -> None:
     while True:
         await reminder_tick()
-        try:
-            await purge_expired()
-        except Exception as exc:
-            logging.getLogger(__name__).warning("purge_expired failed: %s", exc)
         await asyncio.sleep(60)
 
 

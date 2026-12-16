@@ -23,7 +23,16 @@ type Variant = "display" | "title" | "heading" | "body" | "bodyStrong" | "captio
 
 export function T({ variant = "body", style, ...rest }: TextProps & { variant?: Variant }) {
   const styles = useTextStyles();
-  return <Text {...rest} style={[styles[variant], style]} maxFontSizeMultiplier={1.8} />;
+  // Wrap only at word boundaries (no hyphenation / mid-word breaks on Android).
+  return (
+    <Text
+      textBreakStrategy="simple"
+      android_hyphenationFrequency="none"
+      {...rest}
+      style={[styles[variant], style]}
+      maxFontSizeMultiplier={1.8}
+    />
+  );
 }
 
 const useTextStyles = makeStyles((c) => ({
@@ -75,7 +84,7 @@ export function Button({ title, loading, variant = "primary", icon, style, disab
       ) : (
         <>
           {icon ? <Icon name={icon} size={20} color={fg} /> : null}
-          <T variant="bodyStrong" style={{ color: fg }}>
+          <T variant="bodyStrong" style={{ color: fg, flexShrink: 1, textAlign: "center" }}>
             {title}
           </T>
         </>

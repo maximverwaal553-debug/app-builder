@@ -1,3 +1,4 @@
+import { useRights } from "@/src/rights";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import "dayjs/locale/nl";
@@ -28,6 +29,7 @@ export default function StaffDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const styles = useStyles();
   const { colors } = useTheme();
+  const { canManageStaff } = useRights();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const qc = useQueryClient();
@@ -170,6 +172,7 @@ export default function StaffDetailScreen() {
                 <View>
                   <DeptBadge department={data.department} testID="staff-detail-department" />
                 </View>
+                {canManageStaff ? (
                 <Pressable
                   testID="staff-detail-change-department"
                   accessibilityRole="button"
@@ -182,6 +185,7 @@ export default function StaffDetailScreen() {
                 >
                   <T style={styles.changeDeptText}>Wijzigen</T>
                 </Pressable>
+                ) : null}
               </View>
             </View>
             <View style={styles.progressCard}>
@@ -259,7 +263,7 @@ export default function StaffDetailScreen() {
             />
           )}
           ListFooterComponent={
-            <Button
+            !canManageStaff ? undefined : <Button
               title="Medewerker verwijderen"
               icon="trash-2"
               variant="danger"

@@ -1,3 +1,4 @@
+import { useRights } from "@/src/rights";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
@@ -21,6 +22,7 @@ type Filter = "alle" | string; // "alle" or a department id
 export default function StaffListScreen() {
   const styles = useStyles();
   const { colors } = useTheme();
+  const { canManageStaff } = useRights();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const qc = useQueryClient();
@@ -150,7 +152,7 @@ export default function StaffListScreen() {
             ) : undefined
           }
           renderItem={({ item }) => (
-            <StaffCard staff={item} department={byId[item.department_id]} onPress={() => router.push(`/staff/${item.id}`)} onDelete={() => setToDelete(item)} />
+            <StaffCard staff={item} department={byId[item.department_id]} onPress={() => router.push(`/staff/${item.id}`)} onDelete={canManageStaff ? () => setToDelete(item) : undefined} />
           )}
           ListFooterComponent={
             total === 0 ? (
@@ -162,7 +164,7 @@ export default function StaffListScreen() {
                 <T style={{ color: colors.muted, textAlign: "center" }}>
                   {search ? "Probeer een andere naam." : "Voeg een medewerker toe en teken vaardigheden af op de checklijst."}
                 </T>
-                {!search ? (
+                {!search && canManageStaff ? (
                   <Button title="Medewerker toevoegen" icon="user-plus" onPress={() => setAdding(true)} testID="staff-empty-add-button" />
                 ) : null}
               </View>
@@ -171,6 +173,7 @@ export default function StaffListScreen() {
         />
       )}
 
+      {canManageStaff ? (
       <Pressable
         testID="add-staff-fab"
         accessibilityRole="button"
@@ -181,6 +184,7 @@ export default function StaffListScreen() {
         <Icon name="plus" size={22} color={colors.onBrandPrimary} />
         <T style={styles.fabText}>Toevoegen</T>
       </Pressable>
+      ) : null}
 
       <AddStaffSheet
         visible={adding}
@@ -210,7 +214,7 @@ function StaffCard({
   staff: StaffMember;
   department?: Department;
   onPress: () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
 }) {
   const styles = useStyles();
   const { colors } = useTheme();
@@ -254,6 +258,7 @@ function StaffCard({
           {staff.completed} van {staff.total} onderdelen afgetekend
         </T>
       </Pressable>
+      {onDelete ? (
       <Pressable
         testID={`staff-card-delete-${staff.id}`}
         accessibilityRole="button"
@@ -263,6 +268,7 @@ function StaffCard({
       >
         <Icon name="trash-2" size={20} color={colors.muted} />
       </Pressable>
+      ) : null}
     </Animated.View>
   );
 }

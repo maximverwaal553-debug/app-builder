@@ -11,6 +11,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { AuthProvider } from "@/src/auth";
 import { ErrorBoundary } from "@/src/components/error-boundary";
 import { PushBootstrap } from "@/src/components/push-bootstrap";
+import { LimitSheetProvider } from "@/src/components/limit-sheet";
 import { ToastProvider } from "@/src/components/toast";
 import { queryClient } from "@/src/query-client";
 import { useTheme } from "@/src/theme";
@@ -45,7 +46,9 @@ export default function RootLayout() {
               <ToastProvider>
                 <StatusBar style="dark" />
                 <PushBootstrap />
-                <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.surface } }} />
+                <LimitSheetProvider>
+                  <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.surface } }} />
+                </LimitSheetProvider>
               </ToastProvider>
             </AuthProvider>
           </KeyboardProvider>

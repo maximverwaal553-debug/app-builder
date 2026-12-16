@@ -5,6 +5,8 @@ import { View } from "react-native";
 import { api, ApiError } from "@/src/api";
 import { useAuth } from "@/src/auth";
 import { DepartmentPicker } from "@/src/components/department-picker";
+import { useShowLimitSheet } from "@/src/components/limit-sheet";
+import { useRights } from "@/src/rights";
 import { Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
 import { Button, Icon, T } from "@/src/components/ui";
@@ -28,6 +30,8 @@ export function RecentlyDeletedCard() {
   const q = useQuery({ queryKey: ["trash"], queryFn: () => api<Trash>("/trash") });
   const [pickFor, setPickFor] = useState<TrashStaff | null>(null);
   const [deptId, setDeptId] = useState<string | undefined>();
+  const showLimit = useShowLimitSheet();
+  const { canManageStaff } = useRights();
 
   const restoreStaff = useMutation({
     mutationFn: ({ s, department_id }: { s: TrashStaff; department_id?: string }) =>
@@ -38,7 +42,10 @@ export function RecentlyDeletedCard() {
       toast(`${s.name} is teruggezet`);
     },
     onError: (e: Error, { s }) => {
-      if (e instanceof ApiError && e.status === 409) {
+      if (e instanceof ApiError && e.status === 402) {
+        setPickFor(null);
+        showLimit();
+      } else if (e instanceof ApiError && e.status === 409) {
         setDeptId(undefined);
         setPickFor(s);
       } else toast(e.message, "error");
@@ -79,7 +86,7 @@ export function RecentlyDeletedCard() {
           title={s.name}
           subtitle={`${s.department_name ?? "Afdeling verwijderd"} · ${daysText(s.days_left)}`}
           loading={restoreStaff.isPending && restoreStaff.variables?.s.id === s.id}
-          onRestore={() => restoreStaff.mutate({ s })}
+          onRestore={canManageStaff ? () => restoreStaff.mutate({ s }) : undefined}
           testID={`deleted-staff-${s.id}`}
         />
       ))}
@@ -128,7 +135,7 @@ function Row({
   title: string;
   subtitle: string;
   loading: boolean;
-  onRestore: () => void;
+  onRestore?: () => void;
   testID: string;
 }) {
   const styles = useStyles();
@@ -146,7 +153,9 @@ function Row({
           {subtitle}
         </T>
       </View>
-      <Button title="Terugzetten" variant="secondary" loading={loading} onPress={onRestore} style={styles.restoreBtn} testID={`${testID}-restore-button`} />
+      {onRestore ? (
+        <Button title="Terugzetten" variant="secondary" loading={loading} onPress={onRestore} style={styles.restoreBtn} testID={`${testID}-restore-button`} />
+      ) : null}
     </View>
   );
 }

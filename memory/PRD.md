@@ -99,3 +99,28 @@ manager@dehaven.nl and removed the user's own preview account(s); the data could
 - **Purge:** purge_expired runs in the scheduler loop and deletes permanently after 30 days.
 - **Not soft:** deleting your own login and deleting the company account remain immediate.
 - **UI:** toast with "Ongedaan maken" (6 s) after deleting staff or removing a leidinggevende; "Recent verwijderd" card in Instellingen with days left and "Terugzetten".
+
+## 2026-12-16: Plan + medewerkerslimiet (payments NOT connected yet; user chose to wait for RevenueCat)
+- **Plans:** Company.plan is free (39 active staff), plan75 (74) or unlimited. Only active staff count (soft-deleted ones don't).
+  - POST /api/staff and staff restore return 402 at the limit.
+  - Companies already over the limit keep all staff but can't add more.
+- **GET /api/plan:** plan, label, limit, active_staff, can_purchase (owner only) and the products available for an upgrade.
+  - plan75 €10 and unlimited €15 from the free plan; upgrade_unlimited €5 from plan75.
+- **POST /api/plan/verify** (owner): server-side verification hook. verify_purchases_with_provider currently returns 501 "komt binnenkort beschikbaar". It only ever raises the plan, via set_company_plan.
+- **Admin script:** scripts/set_plan.py --email X --plan free|plan75|unlimited [--apply]; dry run by default.
+- **Frontend:**
+  - src/purchases.ts is the single purchase service (PURCHASES_AVAILABLE=false, so no fake success).
+  - PlanCard in Instellingen; LimitSheetProvider (global) with "Plan upgraden" / "Medewerkers opschonen", shown on a 402 when adding or restoring staff.
+- **Later (RevenueCat):**
+  - Use app user id = company id and non-consumable products plan75, unlimited, upgrade_unlimited.
+  - Implement verify_purchases_with_provider (RevenueCat REST GET /subscribers/{company_id}) and set PURCHASES_AVAILABLE=true.
+- **Course correction:**
+  - Every leidinggevende can start an upgrade (can_purchase is always true; /plan/verify is open to any member). The plan belongs to the company.
+  - Hoofdgebruiker overdragen: POST /api/team/{id}/make-owner {password}. Owner only, needs the password, uses a company owner_lock and a conditional promote-then-demote with rollback, so there is always exactly one Eigenaar.
+  - UI: a crown button per leidinggevende in TeamCard opens a sheet with a password field. Instellingen refreshes /auth/me on focus, so role changes show up right away.
+- **Rights:**
+  - Owner only: tasks, departments and department notes, standard tasks, logo/background, invite code, leidinggevenden, ownership transfer, deleting the company.
+  - Staff management (add/edit/delete/restore staff) is owner only unless the owner turns on "Leidinggevenden mogen medewerkers beheren" (PUT /api/settings/staff-permission, Company.managers_manage_staff, default off).
+  - The backend returns 403 with a Dutch message. src/rights.ts useRights() hides controls and shows owner-only notes.
+- **Text polish:** T uses textBreakStrategy simple and no hyphenation; button labels shrink and centre; emails are truncated at the end.
+- **Code review:** bcrypt calls run in a threadpool; the reset-email task is kept in BACKGROUND_TASKS; the owner_lock expires after 60 s.

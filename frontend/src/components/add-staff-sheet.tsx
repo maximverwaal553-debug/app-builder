@@ -2,8 +2,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 
-import { api, StaffMember } from "@/src/api";
+import { api, ApiError, StaffMember } from "@/src/api";
 import { DepartmentPicker } from "@/src/components/department-picker";
+import { useShowLimitSheet } from "@/src/components/limit-sheet";
 import { Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
 import { Button, T, TextField } from "@/src/components/ui";
@@ -23,6 +24,7 @@ export function AddStaffSheet({
 }) {
   const { colors } = useTheme();
   const qc = useQueryClient();
+  const showLimit = useShowLimitSheet();
   const toast = useToast();
   const { departments } = useDepartments();
   const [name, setName] = useState("");
@@ -44,7 +46,12 @@ export function AddStaffSheet({
       toast(`${s.name} is toegevoegd`);
       onClose();
     },
-    onError: (e: Error) => setError(e.message),
+    onError: (e: Error) => {
+      if (e instanceof ApiError && e.status === 402) {
+        onClose();
+        showLimit();
+      } else setError(e.message);
+    },
   });
 
   const submit = () => {

@@ -62,6 +62,7 @@ export type Settings = {
   name: string;
   role: Role;
   background_url: string | null;
+  managers_manage_staff: boolean;
   logo_url: string | null;
   reminders: ReminderSettings;
 };

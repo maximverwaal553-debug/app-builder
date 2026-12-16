@@ -3,11 +3,11 @@ import * as Clipboard from "expo-clipboard";
 import { useState } from "react";
 import { Pressable, Share, View } from "react-native";
 
-import { api, Member, Team } from "@/src/api";
+import { api, Member, Team, User } from "@/src/api";
 import { useAuth } from "@/src/auth";
-import { ConfirmSheet } from "@/src/components/sheet";
+import { ConfirmSheet, Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
-import { Button, Icon, T } from "@/src/components/ui";
+import { Button, Icon, T, TextField } from "@/src/components/ui";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
 
 export function useTeam() {
@@ -65,7 +65,23 @@ export function TeamCard() {
   const toast = useToast();
   const [confirmNew, setConfirmNew] = useState(false);
   const [toRemove, setToRemove] = useState<Member | null>(null);
+  const [toPromote, setToPromote] = useState<Member | null>(null);
+  const [password, setPassword] = useState("");
+  const [pwError, setPwError] = useState<string | null>(null);
+  const { setUser } = useAuth();
   const q = useTeam();
+
+  const promote = useMutation({
+    mutationFn: (m: Member) => api<Team>(`/team/${m.id}/make-owner`, { method: "POST", body: { password } }),
+    onSuccess: async (t, m) => {
+      qc.setQueryData(["team"], t);
+      setToPromote(null);
+      setUser(await api<User>("/auth/me"));
+      qc.invalidateQueries();
+      toast(`${m.name || m.email} is nu de hoofdgebruiker`);
+    },
+    onError: (e: Error) => setPwError(e.message),
+  });
   const isOwner = user?.role === "owner";
 
   const regenerate = useMutation({
@@ -131,10 +147,25 @@ export function TeamCard() {
                 </T>
               ) : null}
               </View>
-              <T variant="caption" numberOfLines={1} ellipsizeMode="middle">
+              <T variant="caption" numberOfLines={1} ellipsizeMode="tail">
                 {m.email}
               </T>
             </View>
+            {isOwner && m.role === "manager" ? (
+              <Pressable
+                testID={`team-make-owner-${m.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Maak ${m.name || m.email} hoofdgebruiker`}
+                onPress={() => {
+                  setPassword("");
+                  setPwError(null);
+                  setToPromote(m);
+                }}
+                style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: colors.surfaceTertiary }]}
+              >
+                <Icon name="crown" size={20} color={colors.brandPrimary} />
+              </Pressable>
+            ) : null}
             {isOwner && m.role === "manager" ? (
               <Pressable
                 testID={`team-remove-${m.id}`}
@@ -155,6 +186,38 @@ export function TeamCard() {
         ) : null}
       </View>
 
+      <Sheet visible={!!toPromote} onClose={() => setToPromote(null)} title="Maak hoofdgebruiker" testID="make-owner-sheet">
+        <View style={{ gap: space.lg }}>
+          <T style={{ color: colors.muted }}>
+            {toPromote?.name || toPromote?.email} wordt de nieuwe Eigenaar met alle rechten: code beheren, leidinggevenden verwijderen en
+            terugzetten, logo en achtergrond, en het bedrijfsaccount verwijderen. Jij wordt een gewone leidinggevende.
+          </T>
+          <TextField
+            testID="make-owner-password-input"
+            label="Je wachtwoord"
+            secureToggle
+            value={password}
+            onChangeText={(t) => {
+              setPassword(t);
+              setPwError(null);
+            }}
+            error={pwError}
+            autoCapitalize="none"
+            autoComplete="current-password"
+            returnKeyType="go"
+            onSubmitEditing={() => toPromote && password && promote.mutate(toPromote)}
+          />
+          <Button
+            title="Maak hoofdgebruiker"
+            icon="crown"
+            disabled={!password}
+            loading={promote.isPending}
+            onPress={() => toPromote && promote.mutate(toPromote)}
+            testID="make-owner-confirm-button"
+          />
+          <Button title="Annuleren" variant="ghost" onPress={() => setToPromote(null)} testID="make-owner-cancel-button" />
+        </View>
+      </Sheet>
       <ConfirmSheet
         visible={confirmNew}
         title="Nieuwe code maken?"

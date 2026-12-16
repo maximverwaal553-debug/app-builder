@@ -1,0 +1,37 @@
+{
+  "summary": "Plan/staff limit + owner transfer tested end-to-end. Backend 5/5 pytest pass (GET /plan free/plan75/unlimited via set_plan.py, 402 on add+restore at limit, soft-delete frees slot, /plan/verify 501 Dutch for owner+manager, make-owner 403/400/404/404/422/200 with role swap, old owner 403 on /team/code, /auth/me updated). Frontend (390x844): plan-card line/products/prices/buy+restore honest toast for manager (no 'Vraag de eigenaar'); limit-sheet on add-staff and on Recent verwijderd restore at limit; upgrade->Instellingen, cleanup->Personeel; crown->make-owner-sheet, wrong pw inline error, correct pw -> Eigenaar badge moves, owner-only controls disappear; regression add staff under limit + tick item persisted. No deprecated Expo packages detected.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/staff, POST /api/staff/{id}/restore", "issue": "ensure_staff_capacity is check-then-insert (not atomic); concurrent requests can exceed the limit by a few. Low risk."},
+      {"endpoint": "POST /api/team/{id}/make-owner", "issue": "companies.owner_lock has no expiry; if the process dies between setting and clearing the lock, every later transfer returns 409 forever. Consider a timestamp-based stale-lock check (e.g. older than 1 min = free)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "LimitSheet 'Plan upgraden' from Instellingen", "issue": "router.push('/(tabs)/instellingen', {plan:'1'}) but instellingen.tsx never reads the 'plan' param or scrolls to the plan card. When the limit sheet is triggered from Recent verwijderd (bottom of Instellingen), tapping 'Plan upgraden' just closes the sheet and the plan card stays off-screen.", "testID": "limit-sheet-upgrade-button", "priority": "low"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Add staff sheet (Personeel)", "issues": ["At 390x844 with 2 departments, the 'Opslaan' button (add-staff-save-button) is below the fold inside the sheet; Playwright reported it as outside the viewport, so the user has to scroll inside the sheet to save. Consider a sticky footer or a more compact layout."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_plan_limit_owner_transfer.py", "/app/backend/tests/setup_iter9_ui.py", "/app/test_reports/pytest/pytest_iter9.xml"],
+  "action_items": [
+    "Optional: in instellingen.tsx read the 'plan' search param and scroll to the PlanCard (or show it at the top) so 'Plan upgraden' always lands on the plan card",
+    "Optional: make the staff-limit check atomic (or accept the race) and give owner_lock a staleness timeout",
+    "Optional: keep add-staff-save-button visible without scrolling on small phones"
+  ],
+  "critical_code_review_comments": [
+    "make_owner checks the password before the target, so a wrong password on any id returns 400. Fine, and it doesn't reveal whether the id exists.",
+    "The limit sheet's planLine uses the cached ['plan'] query and isn't refetched when the sheet opens; the numbers can be stale after deletes in another tab (minor)."
+  ],
+  "updated_files": ["/app/backend/tests/test_plan_limit_owner_transfer.py (new)", "/app/backend/tests/setup_iter9_ui.py (new)"],
+  "success_rate": {"backend": "100%", "frontend": "100% (1 low-priority UX issue)"},
+  "seed_data_creation": "Created and then deleted TEST_PlanZaak/TEST_OtherZaak (pytest) and TEST_XferZaak (UI) accounts via DELETE /api/account; logins now return 401. Limiet Zaak unchanged (free plan, 40 active, Mw 1 still in trash, Mia owner / Lars manager). The attempts to add TEST_Overflow staff were rejected with 402, so nothing was added.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run with: cd /app/backend && python -m pytest -n 0 tests/test_plan_limit_owner_transfer.py. The test creates 40 staff in its own TEST company and uses scripts/set_plan.py on that test email only. The add-staff save button needs a JS click (evaluate e=>e.click()) at 390x844.",
+  "rca_of_issue": ""
+}

@@ -1,3 +1,4 @@
+import { OWNER_ONLY_TASKS, useRights } from "@/src/rights";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
@@ -20,6 +21,7 @@ export default function DepartmentManageScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const styles = useStyles();
   const { colors } = useTheme();
+  const { canEditTasks } = useRights();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const qc = useQueryClient();
@@ -160,6 +162,7 @@ export default function DepartmentManageScreen() {
                 {dept.staff_count === 1 ? "medewerker" : "medewerkers"}
               </T>
             </View>
+            {canEditTasks ? (
             <Pressable
               testID="department-edit-button"
               accessibilityRole="button"
@@ -172,6 +175,7 @@ export default function DepartmentManageScreen() {
             >
               <Icon name="pencil" size={20} color={colors.brandPrimary} />
             </Pressable>
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -208,15 +212,25 @@ export default function DepartmentManageScreen() {
               <NoteCard
                 note={dept.note}
                 testID="department-note"
-                onEdit={() => {
-                  setDeptError(null);
-                  setEditNote(true);
-                }}
+                onEdit={
+                  canEditTasks
+                    ? () => {
+                        setDeptError(null);
+                        setEditNote(true);
+                      }
+                    : undefined
+                }
               />
+              {!canEditTasks ? (
+                <T variant="caption" testID="department-owner-only-note">
+                  {OWNER_ONLY_TASKS}
+                </T>
+              ) : null}
               <View style={styles.sectionRow}>
                 <T variant="label" style={styles.sectionTitle}>
                   Taken
                 </T>
+                {canEditTasks ? (
                 <Button
                   title="Taak toevoegen"
                   icon="plus"
@@ -227,8 +241,9 @@ export default function DepartmentManageScreen() {
                   style={styles.addBtn}
                   testID="add-item-button"
                 />
+                ) : null}
               </View>
-              {dept.has_standard && items.length > 0 ? (
+              {canEditTasks && dept.has_standard && items.length > 0 ? (
                 <Button
                   title="Standaardtaken toevoegen"
                   icon="list-plus"
@@ -252,7 +267,7 @@ export default function DepartmentManageScreen() {
                   ? `Begin snel met de standaardlijst voor ${dept.name}, en pas die daarna naar wens aan.`
                   : "Bijvoorbeeld “Mise en place voorbereiden” of “Gasten ontvangen”."}
               </T>
-              {dept.has_standard ? (
+              {canEditTasks && dept.has_standard ? (
                 <Button
                   title="Standaardtaken toevoegen"
                   icon="list-plus"
@@ -270,6 +285,7 @@ export default function DepartmentManageScreen() {
                 testID={`item-edit-${item.id}`}
                 accessibilityRole="button"
                 accessibilityLabel={`Taak ${index + 1}: ${item.title}. Tik om te bewerken`}
+                disabled={!canEditTasks}
                 onPress={() => {
                   setItemError(null);
                   setItemSheet({ mode: "edit", item });
@@ -283,6 +299,8 @@ export default function DepartmentManageScreen() {
                   {item.title}
                 </T>
               </Pressable>
+              {canEditTasks ? (
+                <>
               <RowButton icon="arrow-up" label={`${item.title} omhoog`} disabled={index === 0} onPress={() => move(index, -1)} testID={`item-up-${item.id}`} />
               <RowButton
                 icon="arrow-down"
@@ -292,10 +310,12 @@ export default function DepartmentManageScreen() {
                 testID={`item-down-${item.id}`}
               />
               <RowButton icon="trash-2" label={`${item.title} verwijderen`} onPress={() => setToDelete(item)} testID={`item-delete-${item.id}`} danger />
+                </>
+              ) : null}
             </View>
           )}
           ListFooterComponent={
-            <Button
+            !canEditTasks ? undefined : <Button
               title="Afdeling verwijderen"
               icon="trash-2"
               variant="danger"

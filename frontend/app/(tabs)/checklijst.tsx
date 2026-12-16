@@ -1,3 +1,4 @@
+import { OWNER_ONLY_TASKS, useRights } from "@/src/rights";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useState } from "react";
@@ -17,6 +18,7 @@ import { makeStyles, radius, space, useTheme } from "@/src/theme";
 export default function ChecklistTab() {
   const styles = useStyles();
   const { colors } = useTheme();
+  const { canEditTasks } = useRights();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const qc = useQueryClient();
@@ -94,7 +96,7 @@ export default function ChecklistTab() {
                 </View>
                 <Icon name="chevron-right" size={22} color={colors.muted} />
               </Pressable>
-              {item.item_count === 0 && item.has_standard ? (
+              {canEditTasks && item.item_count === 0 && item.has_standard ? (
                 <Button
                   title="Standaardtaken toevoegen"
                   icon="list-plus"
@@ -114,7 +116,11 @@ export default function ChecklistTab() {
             </View>
           }
           ListFooterComponent={
-            <Button
+            !canEditTasks ? (
+              <T variant="caption" style={{ marginTop: space.sm }} testID="checklist-owner-only-note">
+                {OWNER_ONLY_TASKS}
+              </T>
+            ) : <Button
               title="Afdeling toevoegen"
               icon="folder-plus"
               variant="secondary"
