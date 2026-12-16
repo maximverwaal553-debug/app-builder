@@ -44,3 +44,13 @@ Expo mobile app (FastAPI + MongoDB + Expo/React Native), Dutch UI. A horeca mana
 - Push needs: Publish → Deploy, then builds with APNs key + Google service-account JSON; Android also needs google-services.json from the user
 - Cleanup script: backend/scripts/cleanup_test_accounts.py (keeps manager@dehaven.nl)
 - P2: Push reminders, app icon/splash, export progress (PDF) per medewerker
+
+
+## ⚠️ Data safety rule (incident 2026-12-16)
+NEVER bulk-delete non-test accounts. An earlier version of backend/scripts/cleanup_test_accounts.py deleted every company except
+manager@dehaven.nl and removed the user's own preview account(s); the data could not be recovered (no oplog/backup in preview MongoDB).
+- The script now only targets test emails (ending @example.com, or test_* on example.com / horeca-test.nl / resend.dev), never
+  protected or real addresses, never a company with any real user, and is DRY-RUN by default (`--apply` to delete).
+- Test suites delete their own accounts in teardown (DELETE /api/account, fallback = remove exactly that test email).
+  No broad session cleanup: pytest-xdist workers run in parallel and would delete each other's accounts.
+- Always use test_*@example.com emails for test accounts.

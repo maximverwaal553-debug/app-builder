@@ -19,16 +19,26 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
 
 
+_EMAILS: dict[str, str] = {}
+
+
 def _reg():
     email = f"test_{uuid.uuid4().hex[:10]}@example.com"
     r = requests.post(api_url("/auth/register"), json={"company_name": f"TEST_Co {email}", "email": email, "password": "Test1234!"}, timeout=T)
     assert r.status_code == 200, r.text
     d = r.json()
+    _EMAILS[d["token"]] = email
     return {"Authorization": f"Bearer {d['token']}"}, d["token"], d["user"]["company_id"]
 
 
 def _del(h):
-    requests.delete(api_url("/account"), json={"password": "Test1234!"}, headers=h, timeout=T)
+    r = requests.delete(api_url("/account"), json={"password": "Test1234!"}, headers=h, timeout=T)
+    email = _EMAILS.get(h["Authorization"].split(" ", 1)[1])
+    if r.status_code != 200 and email:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+        from cleanup_test_accounts import purge_test_email
+
+        purge_test_email(email)
 
 
 @pytest.fixture(scope="module")
@@ -205,7 +215,8 @@ class TestLogo:
         assert requests.get(api_url(f"/files/{path}"), timeout=T).status_code == 401
         du = requests.get(api_url("/settings/logo/data-uri"), headers=h, timeout=T).json()["data_uri"]
         assert du.startswith("data:image/png;base64,")
-        assert requests.get(api_url("/settings/logo/data-uri"), headers=other[0], timeout=T).json()["data_uri"] is None
+        _r = requests.get(api_url("/settings/logo/data-uri"), headers=other[0], timeout=T); print("DBG", _r.status_code, _r.text)
+        assert _r.json()["data_uri"] is None
         d = requests.delete(api_url("/settings/logo"), headers=h, timeout=T)
         assert d.status_code == 200 and d.json()["logo_url"] is None
         assert requests.get(api_url(f"/files/{path}"), headers=h, timeout=T).status_code == 404

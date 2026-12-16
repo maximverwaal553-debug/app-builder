@@ -78,3 +78,6 @@ def client(base_url: str):
 
 
 # --- app-specific fixtures below this line ---
+
+# Each test module must delete the accounts it registers (DELETE /api/account in fixture teardown).
+# Never add a broad cleanup here: pytest-xdist workers run in parallel and would delete each other's accounts.

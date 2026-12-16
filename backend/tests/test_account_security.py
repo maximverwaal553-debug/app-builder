@@ -1,3 +1,4 @@
+import sys
 # Iteration 4: forgot/reset password, change password, account deletion, staff completed_at
 import os
 import time
@@ -37,11 +38,19 @@ def set_code(user_id, code, **extra):
     return rdoc["_id"]
 
 
-def cleanup(token, pw):
+def cleanup(token, pw, email=None):
+    """Delete the test account via the API; if that fails (e.g. password/token changed), remove exactly this test email."""
     try:
-        requests.delete(api_url("/account"), json={"password": pw}, headers=h(token), timeout=T)
+        r = requests.delete(api_url("/account"), json={"password": pw}, headers=h(token), timeout=T)
+        if r.status_code == 200:
+            return
     except Exception:
         pass
+    if email:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+        from cleanup_test_accounts import purge_test_email
+
+        purge_test_email(email)
 
 
 # Forgot password: no enumeration, doc created, rate limit
@@ -67,7 +76,7 @@ class TestForgot:
             assert r3.json() == r1.json()
             assert mdb.password_resets.count_documents({"user_id": ObjectId(user["id"])}) == 1
         finally:
-            cleanup(tok, "Start123!")
+            cleanup(tok, "Start123!", email)
 
     def test_invalid_email_422(self):
         r = requests.post(api_url("/auth/forgot-password"), json={"email": "notanemail"}, timeout=T)
@@ -96,7 +105,7 @@ class TestReset:
             r = requests.post(api_url("/auth/reset-password"), json={"email": email, "code": "123456", "new_password": "NewPass1!"}, timeout=T)
             assert r.status_code == 400
         finally:
-            cleanup(tok, pw)
+            cleanup(tok, pw, email)
 
     def test_expired_fails(self):
         email, tok, user = register("exp")
@@ -107,7 +116,7 @@ class TestReset:
             r = requests.post(api_url("/auth/reset-password"), json={"email": email, "code": "222222", "new_password": "NewPass1!"}, timeout=T)
             assert r.status_code == 400
         finally:
-            cleanup(tok, "Start123!")
+            cleanup(tok, "Start123!", email)
 
     def test_success_flow(self):
         email, tok, user = register("ok")
@@ -129,7 +138,7 @@ class TestReset:
             assert requests.post(api_url("/auth/login"), json={"email": email, "password": new}, timeout=T).status_code == 200
             tok = ntok
         finally:
-            cleanup(tok, new)
+            cleanup(tok, new, email)
 
     def test_unknown_email_400(self):
         r = requests.post(api_url("/auth/reset-password"), json={"email": "nobody_zz@example.com", "code": "123456", "new_password": "NewPass1!"}, timeout=T)
@@ -156,7 +165,7 @@ class TestChangePassword:
             assert requests.post(api_url("/auth/login"), json={"email": email, "password": "NewPass1!"}, timeout=T).status_code == 200
             tok, pw = ntok, "NewPass1!"
         finally:
-            cleanup(tok, pw)
+            cleanup(tok, pw, email)
 
     def test_unauth(self):
         r = requests.post(api_url("/auth/change-password"), json={"current_password": "a", "new_password": "NewPass1!"}, timeout=T)
@@ -168,7 +177,7 @@ class TestChangePassword:
             r = requests.post(api_url("/auth/change-password"), json={"current_password": "Start123!", "new_password": "1"}, headers=h(tok), timeout=T)
             assert r.status_code == 422
         finally:
-            cleanup(tok, "Start123!")
+            cleanup(tok, "Start123!", email)
 
 
 # Account deletion purges all company data
@@ -225,4 +234,4 @@ class TestCompletedAt:
             lst = [s for s in requests.get(api_url("/staff"), headers=h(tok), timeout=T).json() if s["id"] == st["id"]][0]
             assert lst["completed_at"] is None
         finally:
-            cleanup(tok, "Start123!")
+            cleanup(tok, "Start123!", email)

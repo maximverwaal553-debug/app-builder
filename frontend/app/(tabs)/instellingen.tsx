@@ -174,7 +174,7 @@ export default function SettingsScreen() {
           <T variant="label" style={styles.cardTitle}>
             Logo voor certificaten
           </T>
-          <T style={{ color: colors.muted }}>Je logo staat bovenaan elk certificaat. Een PNG met transparante achtergrond werkt het mooist.</T>
+          <T style={{ color: colors.muted }}>Je logo komt vaag op de achtergrond van elk certificaat.</T>
           {logo ? (
             <View style={styles.logoBox} testID="settings-logo-preview">
               <Image source={{ uri: fileUrl(logo) }} style={styles.logo} contentFit="contain" cachePolicy="memory-disk" accessibilityLabel="Huidig logo" />

@@ -23,8 +23,10 @@ export function certificateHtml(staff: StaffDetail, companyName: string, logoDat
   body { margin: 0; font-family: Georgia, 'Times New Roman', serif; color: #1C1C1A; background: #F7F5F1; }
   .page { width: 297mm; height: 210mm; padding: 12mm; }
   .frame { height: 100%; border: 3px solid #2E4F3B; border-radius: 6mm; padding: 4mm; }
-  .inner { height: 100%; border: 1px solid #C26A3D; border-radius: 4mm; padding: 10mm 16mm; display: flex; flex-direction: column; align-items: center; text-align: center; background: #FFFFFF; }
-  .logo { max-height: 26mm; max-width: 80mm; object-fit: contain; margin-bottom: 3mm; }
+  .inner { position: relative; overflow: hidden; height: 100%; border: 1px solid #C26A3D; border-radius: 4mm; background: #FFFFFF; }
+  .content { position: relative; z-index: 1; height: 100%; padding: 10mm 16mm; display: flex; flex-direction: column; align-items: center; text-align: center; }
+  /* Company logo as a large, faded watermark behind the content (keeps aspect ratio; PNG transparency and photos both work). */
+  .watermark { position: absolute; z-index: 0; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 150mm; height: 140mm; object-fit: contain; opacity: 0.1; pointer-events: none; }
   .brand { font-family: Helvetica, Arial, sans-serif; letter-spacing: 4px; text-transform: uppercase; font-size: 11pt; color: #2E4F3B; font-weight: bold; }
   h1 { font-size: 40pt; margin: 6mm 0 2mm; color: #2E4F3B; font-weight: normal; letter-spacing: 1px; }
   .sub { font-family: Helvetica, Arial, sans-serif; font-size: 12pt; color: #6B6B66; margin: 0; }
@@ -37,7 +39,8 @@ export function certificateHtml(staff: StaffDetail, companyName: string, logoDat
   .sig { width: 70mm; border-top: 1px solid #1C1C1A; padding-top: 2mm; text-align: center; }
   .seal { width: 26mm; height: 26mm; border-radius: 50%; background: #2E4F3B; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-size: 22pt; border: 3px solid #C26A3D; }
 </style></head><body><div class="page"><div class="frame"><div class="inner">
-  ${logo ? `<img class="logo" src="${logo}" alt="" />` : ""}
+  ${logo ? `<img class="watermark" src="${logo}" alt="" />` : ""}
+  <div class="content">
   <div class="brand">${esc(companyName)}</div>
   <h1>Certificaat</h1>
   <p class="sub">van vakbekwaamheid</p>
@@ -49,6 +52,7 @@ export function certificateHtml(staff: StaffDetail, companyName: string, logoDat
     <div class="sig">${esc(date)}<br/><span style="color:#6B6B66">Datum afronding</span></div>
     <div class="seal">&#10003;</div>
     <div class="sig">${esc(companyName)}<br/><span style="color:#6B6B66">Manager</span></div>
+  </div>
   </div>
 </div></div></div></body></html>`;
 }

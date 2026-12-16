@@ -1,3 +1,5 @@
+import os
+import sys
 """Horeca Checklijst API regression tests (phase 2: departments, items, staff, overview, settings/background, isolation)."""
 import io
 import struct
@@ -24,17 +26,30 @@ def _register():
     email = f"test_{uuid.uuid4().hex[:10]}@example.com"
     r = requests.post(api_url("/auth/register"), json={"company_name": f"TEST_Co {email}", "email": email, "password": "Test1234!"}, timeout=T)
     assert r.status_code == 200, r.text
-    return {"Authorization": f"Bearer {r.json()['token']}"}, r.json()["token"]
+    return {"Authorization": f"Bearer {r.json()['token']}"}, r.json()["token"], email
+
+
+def _delete(acct):
+    r = requests.delete(api_url("/account"), json={"password": "Test1234!"}, headers=acct[0], timeout=T)
+    if r.status_code != 200:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+        from cleanup_test_accounts import purge_test_email
+
+        purge_test_email(acct[2])
 
 
 @pytest.fixture(scope="module")
 def a():
-    return _register()
+    acct = _register()
+    yield acct
+    _delete(acct)
 
 
 @pytest.fixture(scope="module")
 def b():
-    return _register()
+    acct = _register()
+    yield acct
+    _delete(acct)
 
 
 # --- Registration: default departments, empty lists
@@ -167,7 +182,7 @@ class TestIsolation:
 # --- Settings / background photo (object storage)
 class TestBackground:
     def test_upload_download_remove(self, a, b):
-        h, tok = a
+        h, tok, _ = a
         s = requests.get(api_url("/settings"), headers=h, timeout=T).json()
         assert s["background_url"] is None
         png = _png()
