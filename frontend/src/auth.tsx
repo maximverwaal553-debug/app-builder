@@ -10,7 +10,9 @@ type AuthState = {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (companyName: string, email: string, password: string) => Promise<void>;
+  register: (companyName: string, email: string, password: string, name: string) => Promise<void>;
+  join: (v: { name: string; email: string; password: string; code: string }) => Promise<void>;
+  setUser: (u: User) => void;
   logout: () => Promise<void>;
   applyAuth: (res: AuthResponse) => Promise<void>;
 };
@@ -58,17 +60,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await finish(await api<AuthResponse>("/auth/login", { method: "POST", body: { email, password } }));
   };
 
-  const register = async (companyName: string, email: string, password: string) => {
+  const register = async (companyName: string, email: string, password: string, name: string) => {
     await finish(
       await api<AuthResponse>("/auth/register", {
         method: "POST",
-        body: { company_name: companyName, email, password },
+        body: { company_name: companyName, email, password, name },
       }),
     );
   };
 
+  const join = async (body: { name: string; email: string; password: string; code: string }) => {
+    await finish(await api<AuthResponse>("/auth/join", { method: "POST", body }));
+  };
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, applyAuth: finish }}>{children}</AuthContext.Provider>
+    <AuthContext.Provider value={{ user, loading, login, register, join, setUser, logout, applyAuth: finish }}>{children}</AuthContext.Provider>
   );
 }
 

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
@@ -10,8 +10,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api, DeptStats, fileUrl, Overview } from "@/src/api";
 import { useAuth } from "@/src/auth";
 import { ScreenBackground } from "@/src/components/screen-background";
-import { ConfirmSheet } from "@/src/components/sheet";
-import { DeptIcon, ErrorState, Icon, ProgressBar, T, useDeptColors } from "@/src/components/ui";
+import { ConfirmSheet, Sheet } from "@/src/components/sheet";
+import { InviteCode } from "@/src/components/team-card";
+import { Button, DeptIcon, ErrorState, Icon, ProgressBar, T, useDeptColors } from "@/src/components/ui";
 import { useSettings } from "@/src/departments";
 import { NATIVE_TAB_BAR_HEIGHT, USE_NATIVE_TABS } from "@/src/platform";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
@@ -23,6 +24,8 @@ export default function OverviewScreen() {
   const router = useRouter();
   const { user, logout } = useAuth();
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const { welkom } = useLocalSearchParams<{ welkom?: string }>();
+  const closeWelcome = () => router.setParams({ welkom: undefined });
   const q = useQuery({ queryKey: ["overview"], queryFn: () => api<Overview>("/overview"), enabled: !!user });
   const data = q.data;
   const bgUrl = useSettings().data?.background_url;
@@ -129,6 +132,16 @@ export default function OverviewScreen() {
         ) : null}
       </ScrollView>
 
+      <Sheet visible={welkom === "1"} onClose={closeWelcome} title="Welkom! Nodig je team uit" testID="welcome-invite-sheet">
+        <View style={{ gap: space.lg }}>
+          <T style={{ color: colors.muted }}>
+            Dit is de uitnodigingscode van {user?.company_name}. Collega-leidinggevenden kiezen bij registreren “Ik heb een code” en
+            vullen deze code in. Je vindt de code later ook in Instellingen.
+          </T>
+          <InviteCode />
+          <Button title="Aan de slag" icon="arrow-right" onPress={closeWelcome} testID="welcome-invite-close-button" />
+        </View>
+      </Sheet>
       <ConfirmSheet
         visible={confirmLogout}
         title="Uitloggen?"

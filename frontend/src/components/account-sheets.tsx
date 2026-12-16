@@ -91,6 +91,7 @@ export function DeleteAccountSheet({ visible, onClose }: { visible: boolean; onC
   const { colors } = useTheme();
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const isOwner = user?.role !== "manager";
 
   useEffect(() => {
     if (visible) {
@@ -110,13 +111,14 @@ export function DeleteAccountSheet({ visible, onClose }: { visible: boolean; onC
   });
 
   return (
-    <Sheet visible={visible} onClose={onClose} title="Account verwijderen" testID="delete-account-sheet">
+    <Sheet visible={visible} onClose={onClose} title={isOwner ? "Account verwijderen" : "Mijn login verwijderen"} testID="delete-account-sheet">
       <View style={{ gap: space.lg }}>
         <View style={{ flexDirection: "row", gap: space.md, padding: space.md, borderRadius: radius.md, backgroundColor: colors.surfaceTertiary }}>
           <Icon name="shield-alert" size={22} color={colors.error} />
-          <T style={{ flex: 1 }}>
-            Dit verwijdert {user?.company_name ? `“${user.company_name}”` : "je bedrijf"} definitief, met alle medewerkers, afdelingen, taken,
-            aftekeningen en je achtergrondfoto. Dit kan niet ongedaan worden gemaakt.
+          <T style={{ flex: 1 }} testID="delete-account-message">
+            {isOwner
+              ? `Dit verwijdert ${user?.company_name ? `“${user.company_name}”` : "je bedrijf"} definitief, met alle medewerkers, afdelingen, taken, aftekeningen, leidinggevenden, logo en achtergrondfoto. Dit kan niet ongedaan worden gemaakt.`
+              : `Dit verwijdert alleen jouw login bij ${user?.company_name ? `“${user.company_name}”` : "deze zaak"}. De zaak, het personeel en alle aftekeningen blijven bewaard.`}
           </T>
         </View>
         <TextField
@@ -135,7 +137,7 @@ export function DeleteAccountSheet({ visible, onClose }: { visible: boolean; onC
           textContentType="password"
         />
         <Button
-          title="Account definitief verwijderen"
+          title={isOwner ? "Account definitief verwijderen" : "Mijn login verwijderen"}
           icon="user-x"
           onPress={() => (password ? m.mutate() : setError("Vul je wachtwoord in"))}
           loading={m.isPending}

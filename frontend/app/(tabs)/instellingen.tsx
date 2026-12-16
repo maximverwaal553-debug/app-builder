@@ -4,12 +4,14 @@ import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Linking, Platform, ScrollView, View } from "react-native";
+import { Linking, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api, ApiError, BACKEND_URL, fileUrl, getAuthToken, Settings } from "@/src/api";
 import { useAuth } from "@/src/auth";
 import { ChangePasswordSheet, DeleteAccountSheet } from "@/src/components/account-sheets";
+import { TextSheet } from "@/src/components/edit-sheets";
+import { TeamCard } from "@/src/components/team-card";
 import { ReminderCard } from "@/src/components/reminder-card";
 import { ScreenBackground } from "@/src/components/screen-background";
 import { ConfirmSheet, Sheet } from "@/src/components/sheet";
@@ -30,7 +32,7 @@ export default function SettingsScreen() {
   const router = useRouter();
   const qc = useQueryClient();
   const toast = useToast();
-  const { user, logout } = useAuth();
+  const { user, logout, setUser } = useAuth();
   const settings = useSettings();
   const [permSheet, setPermSheet] = useState<PermissionSheet>(null);
   const [confirmRemove, setConfirmRemove] = useState<ImageKind | null>(null);
@@ -38,6 +40,20 @@ export default function SettingsScreen() {
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [changePw, setChangePw] = useState(false);
   const [deleteAccount, setDeleteAccount] = useState(false);
+  const [editName, setEditName] = useState(false);
+  const isOwner = user?.role === "owner";
+
+  const saveName = useMutation({
+    mutationFn: (name: string) => api<NonNullable<typeof user>>("/auth/me", { method: "PATCH", body: { name } }),
+    onSuccess: (u) => {
+      setUser(u);
+      qc.invalidateQueries({ queryKey: ["settings"] });
+      qc.invalidateQueries({ queryKey: ["team"] });
+      setEditName(false);
+      toast("Naam opgeslagen");
+    },
+    onError: (e: Error) => toast(e.message, "error"),
+  });
 
   const upload = useMutation({
     mutationFn: async ({ asset, kind }: { asset: ImagePicker.ImagePickerAsset; kind: ImageKind }) => {
@@ -125,11 +141,31 @@ export default function SettingsScreen() {
           </View>
           <View style={styles.infoRow}>
             <Icon name="mail" size={20} color={colors.brandPrimary} />
-            <T style={{ flex: 1 }} testID="settings-email">
+            <T style={styles.shrink} numberOfLines={1} ellipsizeMode="middle" testID="settings-email">
               {user?.email}
             </T>
           </View>
+          <Pressable
+            testID="settings-name-row"
+            accessibilityRole="button"
+            accessibilityLabel={`Je naam: ${user?.name || "nog niet ingevuld"}. Tik om te wijzigen`}
+            onPress={() => setEditName(true)}
+            style={({ pressed }) => [styles.infoRow, pressed && { opacity: 0.7 }]}
+          >
+            <Icon name="user" size={20} color={colors.brandPrimary} />
+            <View style={styles.shrink}>
+              <T style={!user?.name && { color: colors.muted }} numberOfLines={1} testID="settings-name">
+                {user?.name || "Je naam toevoegen"}
+              </T>
+              <T variant="caption" style={styles.roleBadge} testID="settings-role">
+                {isOwner ? "Eigenaar" : "Leidinggevende"}
+              </T>
+            </View>
+            <Icon name="pencil" size={18} color={colors.brandPrimary} />
+          </Pressable>
         </View>
+
+        <TeamCard />
 
         <View style={styles.card}>
           <T variant="label" style={styles.cardTitle}>
@@ -152,6 +188,12 @@ export default function SettingsScreen() {
               </T>
             </View>
           </View>
+          {!isOwner ? (
+            <T variant="caption" testID="settings-background-owner-only">
+              Alleen de eigenaar kan de achtergrondfoto aanpassen.
+            </T>
+          ) : null}
+          {isOwner ? (
           <Button
             title={bg ? "Andere foto kiezen" : "Foto kiezen"}
             icon="image"
@@ -159,7 +201,8 @@ export default function SettingsScreen() {
             loading={upload.isPending && upload.variables?.kind === "background"}
             testID="settings-choose-photo-button"
           />
-          {bg ? (
+          ) : null}
+          {isOwner && bg ? (
             <Button
               title="Standaard achtergrond"
               icon="image-off"
@@ -185,6 +228,12 @@ export default function SettingsScreen() {
               <T variant="caption">Nog geen logo – certificaten gebruiken de standaard opmaak</T>
             </View>
           )}
+          {!isOwner ? (
+            <T variant="caption" testID="settings-logo-owner-only">
+              Alleen de eigenaar kan het logo aanpassen.
+            </T>
+          ) : null}
+          {isOwner ? (
           <Button
             title={logo ? "Ander logo kiezen" : "Logo kiezen"}
             icon="image"
@@ -193,7 +242,8 @@ export default function SettingsScreen() {
             loading={upload.isPending && upload.variables?.kind === "logo"}
             testID="settings-choose-logo-button"
           />
-          {logo ? (
+          ) : null}
+          {isOwner && logo ? (
             <Button title="Logo verwijderen" icon="image-off" variant="ghost" onPress={() => setConfirmRemove("logo")} testID="settings-remove-logo-button" />
           ) : null}
         </View>
@@ -213,7 +263,7 @@ export default function SettingsScreen() {
           />
           <Button title="Uitloggen" icon="log-out" variant="secondary" onPress={() => setConfirmLogout(true)} testID="settings-logout-button" />
           <Button
-            title="Account verwijderen"
+            title={isOwner ? "Account verwijderen" : "Mijn login verwijderen"}
             icon="user-x"
             variant="danger"
             onPress={() => setDeleteAccount(true)}
@@ -223,6 +273,19 @@ export default function SettingsScreen() {
       </ScrollView>
 
       <ChangePasswordSheet visible={changePw} onClose={() => setChangePw(false)} />
+      <TextSheet
+        visible={editName}
+        onClose={() => setEditName(false)}
+        title="Je naam"
+        label="Naam"
+        placeholder="Bijv. Sanne de Vries"
+        initialValue={user?.name || (user?.email.split("@")[0] ?? "")}
+        maxLength={80}
+        allowEmpty
+        loading={saveName.isPending}
+        onSubmit={(v) => saveName.mutate(v)}
+        testID="name-sheet"
+      />
       <DeleteAccountSheet visible={deleteAccount} onClose={() => setDeleteAccount(false)} />
 
       <Sheet visible={permSheet === "explain"} onClose={() => setPermSheet(null)} title="Toegang tot je foto's" testID="photo-permission-sheet">
@@ -291,6 +354,8 @@ const useStyles = makeStyles((c) => ({
   },
   cardTitle: { color: c.muted, textTransform: "uppercase", letterSpacing: 0.8 },
   infoRow: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 32 },
+  shrink: { flex: 1, minWidth: 0 },
+  roleBadge: { alignSelf: "flex-start", marginTop: 2, color: c.onBrandTertiary, backgroundColor: c.brandTertiary, borderRadius: radius.pill, paddingHorizontal: space.sm, paddingVertical: 2, overflow: "hidden" },
   preview: { height: 160, borderRadius: radius.md, overflow: "hidden", backgroundColor: c.surfaceTertiary },
   logoBox: {
     height: 120,

@@ -65,3 +65,26 @@ manager@dehaven.nl and removed the user's own preview account(s); the data could
 - Staff checklist: big green "Afvinken" pill + green checkbox outline; the empty state links to the standard tasks.
 - Colour consistency: primary green on tabs (incl. NativeTabs iconColor/labelStyle), back buttons, header icons, the Overzicht top-right logout circle, switches (white thumb on web), toasts.
 - Backlog: future dates are accepted in the web date field; show both name and date errors; align "Wijzigen" with the department badge; wrap long emails in Instellingen.
+
+
+## 2026-12-16: WhatsApp delen, Meerdere leidinggevenden, Kleine punten (all earlier phases done)
+- **WhatsApp:** after the certificate is made on native, a "Certificaat is klaar" step with "Delen via WhatsApp" and "Delen of opslaan".
+  - Android build: react-native-share shareSingle sends the PDF straight to WhatsApp (or WhatsApp Business).
+  - Not installed: Dutch toast, then the share sheet.
+  - Expo Go / iOS: share sheet with the PDF (iOS cannot target one app).
+- **Team:**
+  - Roles owner/manager; the owner is also a leidinggevende.
+  - 8-character uitnodigingscode per company; any member can see, copy and share it; only the owner can renew it or remove leidinggevenden (removed people get 401).
+  - Join flow on the register screen; rate-limited wrong codes; migration made existing accounts owner.
+  - Owner only: background/logo, delete the company. A leidinggevende can delete their own login.
+  - Sign-offs store "Afgetekend door <naam>"; the certificate prefills "Naam leidinggevende".
+  - Reminders: company setting, delivered to every leidinggevende's registered devices.
+- **Kleine punten:** no future certificate date; name and date errors shown together; "Wijzigen" aligned; long email truncated.
+- **Backlog:** a per-user reminder opt-out; transfer ownership.
+- **Certificate redesign:**
+  - The faded logo (8%) fills the whole page (object-fit cover); with no logo, a full-page lattice plus emblem.
+  - Centred layout with "Onderdeel: <afdeling>" under the title.
+  - New statement: "Hierbij verklaren wij dat [naam] bij [bedrijf] alle vaardigheden met succes heeft afgerond op [datum]."
+  - Two signature boxes with faint name guides.
+  - More than 16 skills switch to a centred flowing paragraph with adaptive font size.
+  - Web: opens the certificate in a new tab with a print/PDF button (popup opened inside the tap; falls back to a full-size iframe).

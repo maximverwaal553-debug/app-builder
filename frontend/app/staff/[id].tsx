@@ -18,7 +18,7 @@ import { TextSheet } from "@/src/components/edit-sheets";
 import { ConfirmSheet, Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
 import { Button, DeptBadge, ErrorState, Icon, ProgressBar, T, useDeptColors } from "@/src/components/ui";
-import { shareCertificate } from "@/src/certificate";
+import { createCertificatePdf } from "@/src/certificate";
 import { useDepartments, useSettings } from "@/src/departments";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
 
@@ -155,7 +155,9 @@ export default function StaffDetailScreen() {
                 {data.name}
               </T>
               <View style={styles.deptRow}>
-                <DeptBadge department={data.department} testID="staff-detail-department" />
+                <View>
+                  <DeptBadge department={data.department} testID="staff-detail-department" />
+                </View>
                 <Pressable
                   testID="staff-detail-change-department"
                   accessibilityRole="button"
@@ -313,22 +315,27 @@ export default function StaffDetailScreen() {
           onClose={() => setCertOpen(false)}
           initialName={data.name}
           initialDate={certDate}
+          initialManager={user?.name || (user?.email.split("@")[0] ?? "")}
           loading={certLoading}
           hasLogo={!!settings.data?.logo_url}
+          canAddLogo={user?.role === "owner"}
           onAddLogo={() => {
             setCertOpen(false);
             router.push("/(tabs)/instellingen");
           }}
-          onSubmit={async (v) => {
+          onSubmit={async (v, webWindow) => {
             setCertLoading(true);
             try {
               const logo = v.watermark
                 ? await api<{ data_uri: string | null }>("/settings/logo/data-uri").catch(() => ({ data_uri: null }))
                 : { data_uri: null };
-              setCertOpen(false);
-              await shareCertificate(data, user?.company_name ?? "", logo.data_uri, v);
+              const uri = await createCertificatePdf(data, user?.company_name ?? "", logo.data_uri, v, webWindow);
+              if (!uri) setCertOpen(false);
+              return uri;
             } catch {
+              webWindow?.close();
               toast("Certificaat maken mislukt. Probeer het opnieuw.", "error");
+              return null;
             } finally {
               setCertLoading(false);
             }
@@ -402,7 +409,7 @@ function ChecklistRow({
         accessibilityRole="checkbox"
         accessibilityState={{ checked: item.signed_off }}
         accessibilityLabel={item.title}
-        accessibilityHint={item.signed_off ? `Afgetekend op ${date}. Tik om af te vinken ongedaan te maken.` : "Tik om af te tekenen"}
+        accessibilityHint={item.signed_off ? `Afgetekend${item.signed_by_name ? ` door ${item.signed_by_name}` : ""} op ${date}. Tik om af te vinken ongedaan te maken.` : "Tik om af te tekenen"}
         onPress={onPress}
         style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.7 }]}
       >
@@ -417,7 +424,7 @@ function ChecklistRow({
             {item.title}
           </T>
           <T variant="caption" testID={`checklist-item-date-${item.id}`} style={item.signed_off ? { color: colors.success } : undefined}>
-            {item.signed_off ? `Afgetekend op ${date}` : "Nog niet afgetekend"}
+            {item.signed_off ? `Afgetekend${item.signed_by_name ? ` door ${item.signed_by_name}` : ""} op ${date}` : "Nog niet afgetekend"}
           </T>
           {item.signed_off && item.note ? (
             <View style={styles.noteBox}>
@@ -482,7 +489,7 @@ const useStyles = makeStyles((c) => ({
   },
   certBtnText: { fontFamily: fonts.bold, fontSize: 16, color: c.brandPrimary },
   changeDept: { minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm },
-  changeDeptText: { fontFamily: fonts.semibold, fontSize: 14, color: c.brandPrimary },
+  changeDeptText: { fontFamily: fonts.semibold, fontSize: 14, lineHeight: 18, color: c.brandPrimary },
   empty: {
     alignItems: "center",
     gap: space.md,

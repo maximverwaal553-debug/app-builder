@@ -18,7 +18,7 @@ import secrets
 from html import escape
 
 import requests
-from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, field_validator
@@ -48,6 +48,14 @@ INDEXES: dict[str, list[IndexModel]] = {
     "staff": [
         IndexModel([("company_id", ASCENDING), ("created_at", ASCENDING)], name="company_created"),
         IndexModel([("company_id", ASCENDING), ("department_id", ASCENDING)], name="company_deptid"),
+    ],
+    "companies": [
+        IndexModel([("invite_code", ASCENDING)], name="invite_code_unique", unique=True,
+                   partialFilterExpression={"invite_code": {"$type": "string"}}),
+    ],
+    "join_attempts": [
+        IndexModel([("key", ASCENDING), ("at", ASCENDING)], name="key_at"),
+        IndexModel([("at", ASCENDING)], name="at_ttl", expireAfterSeconds=24 * 3600),
     ],
     "files": [IndexModel([("company_id", ASCENDING), ("storage_path", ASCENDING)], name="company_path")],
     "password_resets": [IndexModel([("user_id", ASCENDING), ("created_at", ASCENDING)], name="user_created")],
@@ -92,6 +100,7 @@ class Company(BaseDocument):
     background_path: Optional[str] = None
     logo_path: Optional[str] = None
     reminders: Optional[dict] = None
+    invite_code: Optional[str] = None
 
 
 class User(BaseDocument):
@@ -100,6 +109,8 @@ class User(BaseDocument):
     company_id: PyObjectId
     created_at: str
     token_version: int = 0
+    role: Literal["owner", "manager"] = "owner"
+    name: str = ""
 
 
 class PasswordReset(BaseDocument):
@@ -141,6 +152,7 @@ class Signoff(BaseDocument):
     item_id: PyObjectId
     signed_at: str
     signed_by: str
+    signed_by_name: Optional[str] = None
     note: Optional[str] = None
 
 
@@ -252,12 +264,28 @@ class CurrentUser(BaseModel):
     email: str
     company_id: str
     company_name: str
+    role: Literal["owner", "manager"] = "owner"
+    name: str = ""
+
+    @property
+    def display_name(self) -> str:
+        return self.name or self.email.split("@")[0]
 
 
 async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> CurrentUser:
     if not creds:
         raise HTTPException(401, "Niet ingelogd")
     return await user_from_token(creds.credentials)
+
+
+def current_user(user: "User", company: "Company") -> CurrentUser:
+    return CurrentUser(id=user.id, email=user.email, company_id=user.company_id, company_name=company.name, role=user.role, name=user.name)
+
+
+async def require_owner(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if user.role != "owner":
+        raise HTTPException(403, "Alleen de eigenaar kan dit doen")
+    return user
 
 
 async def user_from_token(token: str) -> CurrentUser:
@@ -271,14 +299,17 @@ async def user_from_token(token: str) -> CurrentUser:
     user = User.from_mongo(doc)
     if payload.get("pwv", 0) != user.token_version:
         raise HTTPException(401, "Sessie verlopen, log opnieuw in")
-    company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
-    return CurrentUser(id=user.id, email=user.email, company_id=user.company_id, company_name=company.name)
+    company_doc = await db.companies.find_one({"_id": ObjectId(user.company_id)})
+    if not company_doc:
+        raise HTTPException(401, "Account niet gevonden")
+    return current_user(user, Company.from_mongo(company_doc))
 
 
 class RegisterIn(BaseModel):
     company_name: str = Field(min_length=1, max_length=100)
     email: EmailStr
     password: str = Field(min_length=6, max_length=128)
+    name: str = Field(default="", max_length=80)
 
     @field_validator("company_name")
     @classmethod
@@ -316,17 +347,168 @@ async def register(body: RegisterIn):
     email = body.email.lower()
     if await db.users.find_one({"email": email}):
         raise HTTPException(400, "Dit e-mailadres is al geregistreerd")
-    company = Company(name=body.company_name, created_at=now_iso())
-    cid = str((await db.companies.insert_one(company.to_mongo())).inserted_id)
-    pw_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
-    user = User(email=email, password_hash=pw_hash, company_id=cid, created_at=now_iso())
+    company = Company(name=body.company_name, created_at=now_iso(), invite_code=new_invite_code())
+    company.id = cid = str((await db.companies.insert_one(company.to_mongo())).inserted_id)
+    pw_hash = await run_in_threadpool(hash_pw, body.password)
+    user = User(email=email, password_hash=pw_hash, company_id=cid, created_at=now_iso(), role="owner", name=body.name.strip())
     try:
-        uid = str((await db.users.insert_one(user.to_mongo())).inserted_id)
+        user.id = str((await db.users.insert_one(user.to_mongo())).inserted_id)
     except Exception:
         await db.companies.delete_one({"_id": ObjectId(cid)})
         raise HTTPException(400, "Dit e-mailadres is al geregistreerd")
     await create_default_departments(cid, seed_items=True)
-    return AuthOut(token=make_token(uid, cid), user=CurrentUser(id=uid, email=email, company_id=cid, company_name=company.name))
+    return AuthOut(token=make_token(user.id, cid), user=current_user(user, company))
+
+
+# ---------- Team: invite code + leidinggevenden ----------
+INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I to avoid typos; 32^8 ≈ 1.1e12 combinations
+INVITE_LEN = 8
+JOIN_WINDOW_MIN = 15
+JOIN_MAX_FAILS_PER_IP = 5
+JOIN_MAX_FAILS_PER_EMAIL = 5
+
+
+def new_invite_code() -> str:
+    return "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_LEN))
+
+
+def normalize_code(code: str) -> str:
+    return "".join(ch for ch in code.upper() if ch.isalnum())
+
+
+class JoinIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=128)
+    code: str = Field(min_length=1, max_length=20)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Naam is verplicht")
+        return v
+
+
+JOIN_MAX_FAILS_GLOBAL = 200  # across all clients per window: stops distributed guessing
+
+
+def client_ip(request: Request) -> str:
+    # The ingress sets X-Real-IP and appends the real peer to X-Forwarded-For; the first XFF entry is client-controlled.
+    real = request.headers.get("x-real-ip", "").strip()
+    if real:
+        return real
+    fwd = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+    return fwd[-1] if fwd else (request.client.host if request.client else "unknown")
+
+
+@api.post("/auth/join", response_model=AuthOut)
+async def join_company(body: JoinIn, request: Request):
+    email = body.email.lower()
+    keys = [f"ip:{client_ip(request)}", f"email:{email}"]
+    since = datetime.now(timezone.utc) - timedelta(minutes=JOIN_WINDOW_MIN)
+    keys.append("global")
+    for key, limit in zip(keys, (JOIN_MAX_FAILS_PER_IP, JOIN_MAX_FAILS_PER_EMAIL, JOIN_MAX_FAILS_GLOBAL)):
+        if await db.join_attempts.count_documents({"key": key, "at": {"$gt": since}}) >= limit:
+            raise HTTPException(429, f"Te veel onjuiste pogingen. Probeer het over {JOIN_WINDOW_MIN} minuten opnieuw.")
+    code = normalize_code(body.code)
+    cdoc = await db.companies.find_one({"invite_code": code}) if len(code) == INVITE_LEN else None
+    if not cdoc:
+        now = datetime.now(timezone.utc)
+        await db.join_attempts.insert_many([{"key": k, "at": now} for k in keys])
+        raise HTTPException(400, "Deze uitnodigingscode klopt niet. Vraag de eigenaar om de juiste code.")
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(400, "Dit e-mailadres is al geregistreerd")
+    company = Company.from_mongo(cdoc)
+    user = User(
+        email=email, password_hash=await run_in_threadpool(hash_pw, body.password), company_id=company.id,
+        created_at=now_iso(), role="manager", name=body.name,
+    )
+    try:
+        user.id = str((await db.users.insert_one(user.to_mongo())).inserted_id)
+    except Exception:
+        raise HTTPException(400, "Dit e-mailadres is al geregistreerd")
+    return AuthOut(token=make_token(user.id, company.id), user=current_user(user, company))
+
+
+class MemberOut(BaseModel):
+    id: str
+    name: str
+    email: str
+    role: Literal["owner", "manager"]
+    created_at: str
+
+
+class TeamOut(BaseModel):
+    invite_code: str
+    members: list[MemberOut]
+
+
+async def team_out(company_id: str) -> TeamOut:
+    cid = ObjectId(company_id)
+    company = Company.from_mongo(await db.companies.find_one({"_id": cid}))
+    code = company.invite_code
+    if not code:
+        code = await set_new_invite_code(company_id)
+    users = [User.from_mongo(d) for d in await db.users.find({"company_id": cid}).sort("created_at", 1).to_list(200)]
+    users.sort(key=lambda u: (u.role != "owner", u.created_at))
+    return TeamOut(
+        invite_code=code,
+        members=[MemberOut(id=u.id, name=u.name, email=u.email, role=u.role, created_at=u.created_at) for u in users],
+    )
+
+
+async def set_new_invite_code(company_id: str) -> str:
+    for _ in range(5):
+        code = new_invite_code()
+        try:
+            await db.companies.update_one({"_id": ObjectId(company_id)}, {"$set": {"invite_code": code}})
+            return code
+        except Exception:
+            continue  # extremely unlikely collision with another company's code
+    raise HTTPException(500, "Kon geen nieuwe code maken. Probeer het opnieuw.")
+
+
+@api.get("/team", response_model=TeamOut)
+async def get_team(user: CurrentUser = Depends(get_current_user)):
+    # Every leidinggevende of the company may see and share the code; only the owner can change it or remove people.
+    return await team_out(user.company_id)
+
+
+@api.post("/team/code", response_model=TeamOut)
+async def regenerate_code(user: CurrentUser = Depends(require_owner)):
+    await set_new_invite_code(user.company_id)
+    return await team_out(user.company_id)
+
+
+@api.delete("/team/{member_id}", response_model=TeamOut)
+async def remove_member(member_id: str, user: CurrentUser = Depends(require_owner)):
+    if not ObjectId.is_valid(member_id):
+        raise HTTPException(404, "Leidinggevende niet gevonden")
+    doc = await db.users.find_one({"_id": ObjectId(member_id), "company_id": ObjectId(user.company_id), "role": "manager"})
+    if not doc:
+        raise HTTPException(404, "Leidinggevende niet gevonden")
+    await db.password_resets.delete_many({"user_id": doc["_id"]})
+    await db.users.delete_one({"_id": doc["_id"]})  # existing sessions fail on the next request (user no longer exists)
+    return await team_out(user.company_id)
+
+
+class ProfileIn(BaseModel):
+    name: str = Field(max_length=80)
+
+
+@api.patch("/auth/me", response_model=CurrentUser)
+async def update_profile(body: ProfileIn, user: CurrentUser = Depends(get_current_user)):
+    await db.users.update_one({"_id": ObjectId(user.id)}, {"$set": {"name": body.name.strip()}})
+    return user.model_copy(update={"name": body.name.strip()})
+
+
+async def migrate_roles() -> None:
+    """Accounts from before multi-manager support each own their company."""
+    await db.users.update_many({"role": {"$exists": False}}, {"$set": {"role": "owner"}})
+    async for c in db.companies.find({"$or": [{"invite_code": None}, {"invite_code": {"$exists": False}}]}, {"_id": 1}):
+        await set_new_invite_code(str(c["_id"]))
 
 
 @api.post("/auth/login", response_model=AuthOut)
@@ -336,10 +518,7 @@ async def login(body: LoginIn):
         raise HTTPException(401, "Onjuist e-mailadres of wachtwoord")
     user = User.from_mongo(doc)
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
-    return AuthOut(
-        token=make_token(user.id, user.company_id, user.token_version),
-        user=CurrentUser(id=user.id, email=user.email, company_id=user.company_id, company_name=company.name),
-    )
+    return AuthOut(token=make_token(user.id, user.company_id, user.token_version), user=current_user(user, company))
 
 
 @api.get("/auth/me", response_model=CurrentUser)
@@ -453,11 +632,9 @@ async def reset_password(body: ResetIn):
     await db.password_resets.update_one({"_id": ObjectId(reset.id)}, {"$set": {"used": True}})
     version = user.token_version + 1
     await db.users.update_one({"_id": ObjectId(user.id)}, {"$set": {"password_hash": hash_pw(body.new_password), "token_version": version}})
+    user.token_version = version
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
-    return AuthOut(
-        token=make_token(user.id, user.company_id, version),
-        user=CurrentUser(id=user.id, email=user.email, company_id=user.company_id, company_name=company.name),
-    )
+    return AuthOut(token=make_token(user.id, user.company_id, version), user=current_user(user, company))
 
 
 @api.post("/auth/change-password", response_model=AuthOut)
@@ -475,7 +652,12 @@ async def delete_account(body: DeleteAccountIn, user: CurrentUser = Depends(get_
     u = User.from_mongo(await db.users.find_one({"_id": ObjectId(user.id)}))
     if not bcrypt.checkpw(body.password.encode(), u.password_hash.encode()):
         raise HTTPException(400, "Wachtwoord klopt niet")
-    await purge_company(user.company_id)
+    if u.role == "owner":
+        await purge_company(user.company_id)
+    else:
+        # A leidinggevende only removes their own login; the company and its data stay.
+        await db.password_resets.delete_many({"user_id": ObjectId(u.id)})
+        await db.users.delete_one({"_id": ObjectId(u.id)})
     return {"ok": True}
 
 
@@ -783,6 +965,7 @@ class StaffItemOut(BaseModel):
     signed_off: bool
     signed_at: Optional[str] = None
     signed_by: Optional[str] = None
+    signed_by_name: Optional[str] = None
     note: Optional[str] = None
 
 
@@ -847,6 +1030,7 @@ async def staff_detail_out(s: Staff, cid: str) -> StaffDetailOut:
             id=i.id, title=i.title, order=i.order, signed_off=i.id in signoffs,
             signed_at=signoffs[i.id].signed_at if i.id in signoffs else None,
             signed_by=signoffs[i.id].signed_by if i.id in signoffs else None,
+            signed_by_name=(signoffs[i.id].signed_by_name or signoffs[i.id].signed_by.split("@")[0]) if i.id in signoffs else None,
             note=signoffs[i.id].note if i.id in signoffs else None,
         )
         for i in items
@@ -912,7 +1096,7 @@ async def toggle_item(staff_id: str, item_id: str, body: ToggleIn, user: Current
         raise HTTPException(404, "Taak niet gevonden")
     key = {"company_id": cid, "staff_id": ObjectId(s.id), "item_id": ObjectId(item_id)}
     if body.checked:
-        so = Signoff(company_id=user.company_id, staff_id=s.id, item_id=item_id, signed_at=now_iso(), signed_by=user.email)
+        so = Signoff(company_id=user.company_id, staff_id=s.id, item_id=item_id, signed_at=now_iso(), signed_by=user.email, signed_by_name=user.display_name)
         await db.signoffs.update_one(key, {"$setOnInsert": so.to_mongo()}, upsert=True)
     else:
         await db.signoffs.delete_one(key)
@@ -1002,6 +1186,8 @@ class ReminderSettings(BaseModel):
 class SettingsOut(BaseModel):
     company_name: str
     email: str
+    name: str = ""
+    role: Literal["owner", "manager"] = "owner"
     background_url: Optional[str] = None
     logo_url: Optional[str] = None
     reminders: ReminderSettings
@@ -1010,7 +1196,7 @@ class SettingsOut(BaseModel):
 async def settings_out(user: CurrentUser) -> SettingsOut:
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
     return SettingsOut(
-        company_name=company.name, email=user.email,
+        company_name=company.name, email=user.email, name=user.name, role=user.role,
         background_url=f"/api/files/{company.background_path}" if company.background_path else None,
         logo_url=f"/api/files/{company.logo_path}" if company.logo_path else None,
         reminders=ReminderSettings(**company.reminders) if company.reminders else ReminderSettings(),
@@ -1062,23 +1248,23 @@ async def clear_company_image(kind: str, company_id: str) -> None:
 
 
 @api.post("/settings/background", response_model=SettingsOut)
-async def upload_background(file: UploadFile = File(...), user: CurrentUser = Depends(get_current_user)):
+async def upload_background(file: UploadFile = File(...), user: CurrentUser = Depends(require_owner)):
     return await store_company_image("background", file, user)
 
 
 @api.delete("/settings/background", response_model=SettingsOut)
-async def remove_background(user: CurrentUser = Depends(get_current_user)):
+async def remove_background(user: CurrentUser = Depends(require_owner)):
     await clear_company_image("background", user.company_id)
     return await settings_out(user)
 
 
 @api.post("/settings/logo", response_model=SettingsOut)
-async def upload_logo(file: UploadFile = File(...), user: CurrentUser = Depends(get_current_user)):
+async def upload_logo(file: UploadFile = File(...), user: CurrentUser = Depends(require_owner)):
     return await store_company_image("logo", file, user)
 
 
 @api.delete("/settings/logo", response_model=SettingsOut)
-async def remove_logo(user: CurrentUser = Depends(get_current_user)):
+async def remove_logo(user: CurrentUser = Depends(require_owner)):
     await clear_company_image("logo", user.company_id)
     return await settings_out(user)
 
@@ -1103,7 +1289,7 @@ async def logo_data_uri(user: CurrentUser = Depends(get_current_user)):
     return {"data_uri": f"data:image/jpeg;base64,{base64.b64encode(faded).decode()}"}
 
 
-WATERMARK_STRENGTH = 0.10  # ~10% logo, 90% white
+WATERMARK_STRENGTH = 0.08  # ~8% logo, 92% white: it covers the full page behind the text
 
 
 def fade_logo(data: bytes) -> bytes:
@@ -1250,6 +1436,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(level
 @app.on_event("startup")
 async def start_index_build():
     await migrate_legacy_departments()
+    await migrate_roles()
     app.state.index_task = asyncio.create_task(ensure_indexes())
     app.state.reminder_task = asyncio.create_task(reminder_loop())
 

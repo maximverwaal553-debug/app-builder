@@ -1,6 +1,9 @@
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL;
 
-export type User = { id: string; email: string; company_id: string; company_name: string };
+export type Role = "owner" | "manager";
+export type User = { id: string; email: string; company_id: string; company_name: string; role: Role; name: string };
+export type Member = { id: string; name: string; email: string; role: Role; created_at: string };
+export type Team = { invite_code: string; members: Member[] };
 export type AuthResponse = { token: string; user: User };
 export type Department = {
   id: string;
@@ -31,6 +34,7 @@ export type StaffItem = {
   signed_off: boolean;
   signed_at: string | null;
   signed_by: string | null;
+  signed_by_name: string | null;
   note: string | null;
 };
 export type StaffDetail = StaffMember & { department: Department; items: StaffItem[] };
@@ -55,6 +59,8 @@ export type ReminderSettings = {
 export type Settings = {
   company_name: string;
   email: string;
+  name: string;
+  role: Role;
   background_url: string | null;
   logo_url: string | null;
   reminders: ReminderSettings;
