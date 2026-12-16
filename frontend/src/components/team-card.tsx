@@ -83,7 +83,19 @@ export function TeamCard() {
     onSuccess: (t, m) => {
       qc.setQueryData(["team"], t);
       setToRemove(null);
-      toast(`${m.name || m.email} heeft geen toegang meer`);
+      qc.invalidateQueries({ queryKey: ["trash"] });
+      toast(`${m.name || m.email} is verwijderd`, "success", {
+        label: "Ongedaan maken",
+        onPress: async () => {
+          try {
+            qc.setQueryData(["team"], await api<Team>(`/team/${m.id}/restore`, { method: "POST" }));
+            qc.invalidateQueries({ queryKey: ["trash"] });
+            toast(`${m.name || m.email} is teruggezet`);
+          } catch (e: any) {
+            toast(e.message, "error");
+          }
+        },
+      });
     },
     onError: (e: Error) => toast(e.message, "error"),
   });
@@ -156,7 +168,7 @@ export function TeamCard() {
       <ConfirmSheet
         visible={!!toRemove}
         title="Leidinggevende verwijderen?"
-        message={`${toRemove?.name || toRemove?.email || ""} wordt direct uitgelogd en kan niet meer inloggen bij jouw zaak. Aftekeningen blijven bewaard.`}
+        message={`${toRemove?.name || toRemove?.email || ""} wordt direct uitgelogd en kan niet meer inloggen. Je kunt dit 30 dagen terugzetten via Recent verwijderd.`}
         confirmLabel="Verwijderen"
         confirmIcon="user-minus"
         loading={remove.isPending}

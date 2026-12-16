@@ -49,7 +49,18 @@ export default function StaffListScreen() {
     mutationFn: (s: StaffMember) => api(`/staff/${s.id}`, { method: "DELETE" }),
     onSuccess: (_, s) => {
       qc.invalidateQueries();
-      toast(`${s.name} is verwijderd`);
+      toast(`${s.name} is verwijderd`, "success", {
+        label: "Ongedaan maken",
+        onPress: async () => {
+          try {
+            await api(`/staff/${s.id}/restore`, { method: "POST", body: {} });
+            qc.invalidateQueries();
+            toast(`${s.name} is teruggezet`);
+          } catch (e: any) {
+            toast(e.message, "error");
+          }
+        },
+      });
       setToDelete(null);
     },
     onError: (e: Error) => toast(e.message, "error"),
@@ -180,7 +191,7 @@ export default function StaffListScreen() {
       <ConfirmSheet
         visible={!!toDelete}
         title="Medewerker verwijderen?"
-        message={`${toDelete?.name ?? ""} en alle afgetekende onderdelen worden definitief verwijderd.`}
+        message={`${toDelete?.name ?? ""} wordt verwijderd. Je kunt deze medewerker 30 dagen terugzetten via Instellingen › Recent verwijderd.`}
         confirmLabel="Verwijderen"
         loading={del.isPending}
         onClose={() => setToDelete(null)}

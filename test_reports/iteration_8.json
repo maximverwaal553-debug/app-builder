@@ -1,0 +1,39 @@
+{
+  "summary": "Tested 'Verwijderde personen terugzetten (30 dagen)' end-to-end. Backend: 7/7 new pytest cases pass (soft delete staff + exclusion from /staff, /staff/{id}, /overview; /trash days_left=30, deleted_by, department_name; restore keeps sign-off/note/signed_by_name/signed_at; restore twice 404; other company 404; deleted dept -> 409, then department_id -> 200; dept delete allowed with only soft-deleted staff; owner removes mgr -> token 401 + login 401; manager sees members==[]; manager restore member 403; owner restore -> login 200, old token still 401; re-join same email+code -> same user id, removed from trash, no duplicate; manager self-delete not in trash; owner delete -> company gone). Frontend (390x844): Personeel delete -> confirm -> toast 'Ongedaan maken' -> tap restores (progress 50% kept); toast auto-hides between 5s and 7.5s; staff detail delete -> back to /personeel with undo toast -> restore works; Instellingen Recent verwijderd lists staff + removed leidinggevende for owner, Terugzetten works, orphan staff opens 'Kies een afdeling' sheet (confirm disabled until pick) and restores; owner restores leidinggevende (then can log in, verified via API); Team card remove -> undo toast restores; manager sees deleted staff but not leidinggevenden, no remove buttons, can restore staff; regression tick item -> 100%, certificate sheet opens. No page errors. No deprecated Expo packages detected.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "DELETE /api/departments/{id}", "issue": "Deleting a department deletes its checklist items and all their sign-offs, including those of soft-deleted staff; a staff member restored afterwards (via 'Kies een afdeling') comes back with 0 sign-offs although the card text says 'met al hun aftekeningen'. Probably acceptable, but the copy/confirm message could mention it."},
+      {"endpoint": "POST /api/auth/join", "issue": "A leidinggevende removed (in trash) from company A who tries to join company B with the same email gets 'Dit e-mailadres is al geregistreerd' for up to 30 days. Edge case, by design?"},
+      {"endpoint": "POST /api/settings/logo", "issue": "Historical 500 in backend.err.log (pydantic ValidationError for Company in settings_out, line numbers from an older server.py) – likely company deleted during an upload by a parallel test teardown. Not reproduced now."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Instellingen > Recent verwijderd", "issues": [
+        "On 390px width the row title for removed leidinggevenden is truncated ('TEST_Kees · Le…') and the subtitle is cut at 2 lines ('TEST_Keuken · Nog 30 dagen terug te …'), hiding the days-left info. Consider putting 'Leidinggevende' in the subtitle / badge, or stacking the Terugzetten button below.",
+        "Terugzetten button minHeight 40 (< 44pt touch target)."
+      ]},
+      {"screen": "Toast", "issues": ["'Ongedaan maken' action is 36px high (hitSlop 8 helps on native, not on web) – consider minHeight 44."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_trash_restore.py", "/app/backend/tests/setup_trash_ui.py", "/app/test_reports/pytest/pytest_trash.xml"],
+  "action_items": [
+    "Optional: improve Recent verwijderd row layout on narrow screens (truncated name/subtitle) and raise Terugzetten / toast action to 44px touch target.",
+    "Optional: mention in department delete confirmation that sign-offs of recently deleted staff in that department are lost."
+  ],
+  "critical_code_review_comments": [
+    "server.py is ~1580 lines – should be split into routers (auth/team, staff/trash, departments, settings).",
+    "restore_staff returns via next(...) over full staff_list_out – fine functionally, O(n) per restore.",
+    "get_trash members query does not filter role=='manager' (owners are never removed, so harmless)."
+  ],
+  "updated_files": ["/app/backend/tests/test_trash_restore.py (new)", "/app/backend/tests/setup_trash_ui.py (new)"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "Created TEST_ companies via register (test_trashqa_*, test_trashui_*@example.com); all deleted via DELETE /api/account by owner. test_trash_owner/test_trash_mgr untouched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run `pytest -n 0 tests/test_trash_restore.py` from /app/backend (import is `from tests.conftest import api_url`). setup_trash_ui.py creates a fresh TEST company with dept, 3 staff, orphan staff in trash and removed manager; prints ids. Confirm sheets need ~1s wait after opening before clicking confirm-sheet-confirm-button (animation, else 'outside viewport')."
+}

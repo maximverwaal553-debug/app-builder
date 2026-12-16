@@ -2,6 +2,7 @@ import asyncio
 import base64
 import io
 import logging
+import math
 import os
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
@@ -111,6 +112,7 @@ class User(BaseDocument):
     token_version: int = 0
     role: Literal["owner", "manager"] = "owner"
     name: str = ""
+    removed_at: Optional[str] = None
 
 
 class PasswordReset(BaseDocument):
@@ -144,6 +146,8 @@ class Staff(BaseDocument):
     name: str
     department_id: PyObjectId
     created_at: str
+    deleted_at: Optional[str] = None
+    deleted_by: Optional[str] = None
 
 
 class Signoff(BaseDocument):
@@ -297,6 +301,8 @@ async def user_from_token(token: str) -> CurrentUser:
     if not doc:
         raise HTTPException(401, "Account niet gevonden")
     user = User.from_mongo(doc)
+    if user.removed_at:
+        raise HTTPException(401, "Je hebt geen toegang meer tot deze zaak")
     if payload.get("pwv", 0) != user.token_version:
         raise HTTPException(401, "Sessie verlopen, log opnieuw in")
     company_doc = await db.companies.find_one({"_id": ObjectId(user.company_id)})
@@ -418,9 +424,20 @@ async def join_company(body: JoinIn, request: Request):
         now = datetime.now(timezone.utc)
         await db.join_attempts.insert_many([{"key": k, "at": now} for k in keys])
         raise HTTPException(400, "Deze uitnodigingscode klopt niet. Vraag de eigenaar om de juiste code.")
-    if await db.users.find_one({"email": email}):
-        raise HTTPException(400, "Dit e-mailadres is al geregistreerd")
     company = Company.from_mongo(cdoc)
+    existing = await db.users.find_one({"email": email})
+    if existing and existing.get("removed_at") and str(existing["company_id"]) == company.id:
+        # A removed leidinggevende re-joins with a valid code: restore the same account instead of duplicating it.
+        u = User.from_mongo(existing)
+        version = u.token_version + 1
+        await db.users.update_one(
+            {"_id": existing["_id"]},
+            {"$set": {"removed_at": None, "name": body.name, "password_hash": await run_in_threadpool(hash_pw, body.password), "token_version": version}},
+        )
+        u.removed_at, u.name, u.token_version = None, body.name, version
+        return AuthOut(token=make_token(u.id, company.id, version), user=current_user(u, company))
+    if existing:
+        raise HTTPException(400, "Dit e-mailadres is al geregistreerd")
     user = User(
         email=email, password_hash=await run_in_threadpool(hash_pw, body.password), company_id=company.id,
         created_at=now_iso(), role="manager", name=body.name,
@@ -451,7 +468,7 @@ async def team_out(company_id: str) -> TeamOut:
     code = company.invite_code
     if not code:
         code = await set_new_invite_code(company_id)
-    users = [User.from_mongo(d) for d in await db.users.find({"company_id": cid}).sort("created_at", 1).to_list(200)]
+    users = [User.from_mongo(d) for d in await db.users.find({"company_id": cid, "removed_at": None}).sort("created_at", 1).to_list(200)]
     users.sort(key=lambda u: (u.role != "owner", u.created_at))
     return TeamOut(
         invite_code=code,
@@ -486,11 +503,24 @@ async def regenerate_code(user: CurrentUser = Depends(require_owner)):
 async def remove_member(member_id: str, user: CurrentUser = Depends(require_owner)):
     if not ObjectId.is_valid(member_id):
         raise HTTPException(404, "Leidinggevende niet gevonden")
-    doc = await db.users.find_one({"_id": ObjectId(member_id), "company_id": ObjectId(user.company_id), "role": "manager"})
+    doc = await db.users.find_one({"_id": ObjectId(member_id), "company_id": ObjectId(user.company_id), "role": "manager", "removed_at": None})
     if not doc:
         raise HTTPException(404, "Leidinggevende niet gevonden")
     await db.password_resets.delete_many({"user_id": doc["_id"]})
-    await db.users.delete_one({"_id": doc["_id"]})  # existing sessions fail on the next request (user no longer exists)
+    # Soft remove: sessions end now (removed_at + token_version bump); restorable for RESTORE_DAYS.
+    await db.users.update_one({"_id": doc["_id"]}, {"$set": {"removed_at": now_iso()}, "$inc": {"token_version": 1}})
+    return await team_out(user.company_id)
+
+
+@api.post("/team/{member_id}/restore", response_model=TeamOut)
+async def restore_member(member_id: str, user: CurrentUser = Depends(require_owner)):
+    doc = await db.users.find_one(
+        {"_id": ObjectId(member_id), "company_id": ObjectId(user.company_id), "role": "manager", "removed_at": {"$gt": restore_cutoff()}}
+    ) if ObjectId.is_valid(member_id) else None
+    if not doc:
+        raise HTTPException(404, "Deze leidinggevende kan niet meer worden teruggezet")
+    # token_version stays bumped, so old sessions remain invalid until they log in again.
+    await db.users.update_one({"_id": doc["_id"]}, {"$set": {"removed_at": None}})
     return await team_out(user.company_id)
 
 
@@ -514,7 +544,7 @@ async def migrate_roles() -> None:
 @api.post("/auth/login", response_model=AuthOut)
 async def login(body: LoginIn):
     doc = await db.users.find_one({"email": body.email.lower()})
-    if not doc or not bcrypt.checkpw(body.password.encode(), doc["password_hash"].encode()):
+    if not doc or doc.get("removed_at") or not bcrypt.checkpw(body.password.encode(), doc["password_hash"].encode()):
         raise HTTPException(401, "Onjuist e-mailadres of wachtwoord")
     user = User.from_mongo(doc)
     company = Company.from_mongo(await db.companies.find_one({"_id": ObjectId(user.company_id)}))
@@ -582,7 +612,7 @@ def reset_email_html(code: str, company: str) -> str:
 async def forgot_password(body: ForgotIn):
     """Always returns the same response so it never reveals whether an account exists."""
     generic = {"ok": True, "message": "Als dit e-mailadres bij ons bekend is, ontvang je binnen enkele minuten een code."}
-    doc = await db.users.find_one({"email": body.email.lower()})
+    doc = await db.users.find_one({"email": body.email.lower(), "removed_at": None})
     if doc:
         # Work happens in the background so response time never reveals whether an account exists.
         asyncio.create_task(issue_reset_code(User.from_mongo(doc)))
@@ -616,7 +646,7 @@ async def issue_reset_code(user: User) -> None:
 @api.post("/auth/reset-password", response_model=AuthOut)
 async def reset_password(body: ResetIn):
     invalid = HTTPException(400, "Ongeldige of verlopen code. Vraag een nieuwe code aan.")
-    doc = await db.users.find_one({"email": body.email.lower()})
+    doc = await db.users.find_one({"email": body.email.lower(), "removed_at": None})
     if not doc:
         raise invalid
     user = User.from_mongo(doc)
@@ -745,8 +775,11 @@ async def get_own_department(did: str, cid: str) -> Department:
 
 
 async def count_by(collection, cid: str, field: str) -> dict[str, int]:
+    match = {"company_id": ObjectId(cid)}
+    if collection == "staff":
+        match["deleted_at"] = None  # soft-deleted staff never count
     rows = await db[collection].aggregate([
-        {"$match": {"company_id": ObjectId(cid)}},
+        {"$match": match},
         {"$group": {"_id": f"${field}", "n": {"$sum": 1}}},
     ]).to_list(1000)
     return {str(r["_id"]): r["n"] for r in rows}
@@ -782,7 +815,7 @@ async def get_department(dept_id: str, user: CurrentUser = Depends(get_current_u
     return dept_out(
         d,
         await db.checklist_items.count_documents({"company_id": cid, "department_id": ObjectId(d.id)}),
-        await db.staff.count_documents({"company_id": cid, "department_id": ObjectId(d.id)}),
+        await db.staff.count_documents({"company_id": cid, "department_id": ObjectId(d.id), "deleted_at": None}),
     )
 
 
@@ -806,7 +839,7 @@ async def update_department(dept_id: str, body: DepartmentPatch, user: CurrentUs
 async def delete_department(dept_id: str, user: CurrentUser = Depends(get_current_user)):
     d = await get_own_department(dept_id, user.company_id)
     cid, did = ObjectId(user.company_id), ObjectId(d.id)
-    staff_count = await db.staff.count_documents({"company_id": cid, "department_id": did})
+    staff_count = await db.staff.count_documents({"company_id": cid, "department_id": did, "deleted_at": None})
     if staff_count:
         word = "is nog 1 medewerker" if staff_count == 1 else f"zijn nog {staff_count} medewerkers"
         raise HTTPException(
@@ -990,7 +1023,7 @@ async def item_ids_by_dept(cid: str) -> dict[str, set[str]]:
 
 
 async def staff_list_out(cid: str) -> list[StaffOut]:
-    staff = [Staff.from_mongo(d) for d in await db.staff.find({"company_id": ObjectId(cid)}).sort("created_at", 1).to_list(5000)]
+    staff = [Staff.from_mongo(d) for d in await db.staff.find({"company_id": ObjectId(cid), "deleted_at": None}).sort("created_at", 1).to_list(5000)]
     ids_by_dept = await item_ids_by_dept(cid)
     signoffs = [Signoff.from_mongo(d) for d in await db.signoffs.find({"company_id": ObjectId(cid)}).to_list(100000)]
     done_by_staff: dict[str, dict[str, str]] = {}
@@ -1012,7 +1045,7 @@ async def staff_list_out(cid: str) -> list[StaffOut]:
 async def get_own_staff(staff_id: str, cid: str) -> Staff:
     if not ObjectId.is_valid(staff_id):
         raise HTTPException(404, "Medewerker niet gevonden")
-    doc = await db.staff.find_one({"_id": ObjectId(staff_id), "company_id": ObjectId(cid)})
+    doc = await db.staff.find_one({"_id": ObjectId(staff_id), "company_id": ObjectId(cid), "deleted_at": None})
     if not doc:
         raise HTTPException(404, "Medewerker niet gevonden")
     return Staff.from_mongo(doc)
@@ -1041,7 +1074,7 @@ async def staff_detail_out(s: Staff, cid: str) -> StaffDetailOut:
         id=s.id, name=s.name, department_id=s.department_id, created_at=s.created_at, completed=done, total=len(items),
         completed_at=completed_at,
         percent=pct(done, len(items)),
-        department=dept_out(dept, len(items), await db.staff.count_documents({"company_id": ObjectId(cid), "department_id": ObjectId(dept.id)})),
+        department=dept_out(dept, len(items), await db.staff.count_documents({"company_id": ObjectId(cid), "department_id": ObjectId(dept.id), "deleted_at": None})),
         items=out_items,
     )
 
@@ -1081,9 +1114,100 @@ async def update_staff(staff_id: str, body: StaffPatch, user: CurrentUser = Depe
 @api.delete("/staff/{staff_id}")
 async def delete_staff(staff_id: str, user: CurrentUser = Depends(get_current_user)):
     s = await get_own_staff(staff_id, user.company_id)
-    await db.signoffs.delete_many({"company_id": ObjectId(user.company_id), "staff_id": ObjectId(s.id)})
-    await db.staff.delete_one({"_id": ObjectId(s.id), "company_id": ObjectId(user.company_id)})
+    # Soft delete: sign-offs stay so the person can be restored within RESTORE_DAYS.
+    await db.staff.update_one(
+        {"_id": ObjectId(s.id), "company_id": ObjectId(user.company_id)}, {"$set": {"deleted_at": now_iso(), "deleted_by": user.display_name}}
+    )
     return {"ok": True}
+
+
+class RestoreStaffIn(BaseModel):
+    department_id: Optional[str] = None
+
+
+@api.post("/staff/{staff_id}/restore", response_model=StaffOut)
+async def restore_staff(staff_id: str, body: RestoreStaffIn, user: CurrentUser = Depends(get_current_user)):
+    cid = ObjectId(user.company_id)
+    doc = await db.staff.find_one({"_id": ObjectId(staff_id), "company_id": cid, "deleted_at": {"$ne": None}}) if ObjectId.is_valid(staff_id) else None
+    if not doc or Staff.from_mongo(doc).deleted_at < restore_cutoff():
+        raise HTTPException(404, "Deze medewerker kan niet meer worden teruggezet")
+    s = Staff.from_mongo(doc)
+    changes: dict = {"deleted_at": None, "deleted_by": None}
+    if body.department_id:
+        changes["department_id"] = ObjectId((await get_own_department(body.department_id, user.company_id)).id)
+    elif not await db.departments.find_one({"_id": ObjectId(s.department_id), "company_id": cid}):
+        raise HTTPException(409, "De afdeling van deze medewerker bestaat niet meer. Kies een afdeling.")
+    await db.staff.update_one({"_id": ObjectId(s.id), "company_id": cid}, {"$set": changes})
+    return next(r for r in await staff_list_out(user.company_id) if r.id == s.id)
+
+
+# ---------- Recent verwijderd (30 days) ----------
+RESTORE_DAYS = 30
+
+
+def restore_cutoff() -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=RESTORE_DAYS)).isoformat()
+
+
+def days_left(deleted_at: str) -> int:
+    expires = datetime.fromisoformat(deleted_at) + timedelta(days=RESTORE_DAYS)
+    return max(0, math.ceil((expires - datetime.now(timezone.utc)).total_seconds() / 86400))
+
+
+class TrashStaffOut(BaseModel):
+    id: str
+    name: str
+    department_id: str
+    department_name: Optional[str] = None
+    deleted_at: str
+    deleted_by: Optional[str] = None
+    days_left: int
+
+
+class TrashMemberOut(BaseModel):
+    id: str
+    name: str
+    email: str
+    deleted_at: str
+    days_left: int
+
+
+class TrashOut(BaseModel):
+    staff: list[TrashStaffOut]
+    members: list[TrashMemberOut]
+
+
+@api.get("/trash", response_model=TrashOut)
+async def get_trash(user: CurrentUser = Depends(get_current_user)):
+    cid, cutoff = ObjectId(user.company_id), restore_cutoff()
+    depts = {d.id: d.name for d in await company_departments(user.company_id)}
+    staff = [Staff.from_mongo(d) for d in await db.staff.find({"company_id": cid, "deleted_at": {"$gt": cutoff}}).sort("deleted_at", -1).to_list(500)]
+    members: list[TrashMemberOut] = []
+    if user.role == "owner":  # only the owner sees removed leidinggevenden
+        for d in await db.users.find({"company_id": cid, "removed_at": {"$gt": cutoff}}).sort("removed_at", -1).to_list(200):
+            u = User.from_mongo(d)
+            members.append(TrashMemberOut(id=u.id, name=u.name, email=u.email, deleted_at=u.removed_at, days_left=days_left(u.removed_at)))
+    return TrashOut(
+        staff=[
+            TrashStaffOut(
+                id=s.id, name=s.name, department_id=s.department_id, department_name=depts.get(s.department_id),
+                deleted_at=s.deleted_at, deleted_by=s.deleted_by, days_left=days_left(s.deleted_at),
+            )
+            for s in staff
+        ],
+        members=members,
+    )
+
+
+async def purge_expired() -> None:
+    """Permanently delete people that have been in 'Recent verwijderd' longer than RESTORE_DAYS."""
+    cutoff = restore_cutoff()
+    for d in await db.staff.find({"deleted_at": {"$ne": None, "$lt": cutoff}}, {"_id": 1, "company_id": 1}).to_list(1000):
+        await db.signoffs.delete_many({"company_id": d["company_id"], "staff_id": d["_id"]})
+        await db.staff.delete_one({"_id": d["_id"]})
+    for d in await db.users.find({"removed_at": {"$ne": None, "$lt": cutoff}, "role": "manager"}, {"_id": 1}).to_list(1000):
+        await db.password_resets.delete_many({"user_id": d["_id"]})
+        await db.users.delete_one({"_id": d["_id"]})
 
 
 @api.put("/staff/{staff_id}/items/{item_id}", response_model=StaffDetailOut)
@@ -1341,7 +1465,7 @@ async def send_company_reminder(company_id: str, slot: Optional[str] = None) -> 
         return "no_staff"
     if untrained == 0:
         return "all_trained"
-    users = [str(u["_id"]) for u in await db.users.find({"company_id": ObjectId(company_id)}, {"_id": 1}).to_list(100)]
+    users = [str(u["_id"]) for u in await db.users.find({"company_id": ObjectId(company_id), "removed_at": None}, {"_id": 1}).to_list(100)]
     await send_push(
         users,
         {"title": "Horeca Checklijst", "message": reminder_message(untrained), "action_url": "/personeel"},
@@ -1407,6 +1531,10 @@ async def reminder_tick() -> None:
 async def reminder_loop() -> None:
     while True:
         await reminder_tick()
+        try:
+            await purge_expired()
+        except Exception as exc:
+            logging.getLogger(__name__).warning("purge_expired failed: %s", exc)
         await asyncio.sleep(60)
 
 

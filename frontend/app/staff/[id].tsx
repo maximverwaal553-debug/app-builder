@@ -80,7 +80,19 @@ export default function StaffDetailScreen() {
       qc.removeQueries({ queryKey: key });
       qc.invalidateQueries();
       setConfirmDelete(false);
-      toast(`${q.data?.name ?? "Medewerker"} is verwijderd`);
+      const removed = { id: String(id), name: q.data?.name ?? "Medewerker" };
+      toast(`${removed.name} is verwijderd`, "success", {
+        label: "Ongedaan maken",
+        onPress: async () => {
+          try {
+            await api(`/staff/${removed.id}/restore`, { method: "POST", body: {} });
+            qc.invalidateQueries();
+            toast(`${removed.name} is teruggezet`);
+          } catch (e: any) {
+            toast(e.message, "error");
+          }
+        },
+      });
       router.back();
     },
     onError: (e: Error) => toast(e.message, "error"),
@@ -262,7 +274,7 @@ export default function StaffDetailScreen() {
       <ConfirmSheet
         visible={confirmDelete}
         title="Medewerker verwijderen?"
-        message={`${data?.name ?? ""} en alle afgetekende onderdelen worden definitief verwijderd.`}
+        message={`${data?.name ?? ""} wordt verwijderd. Je kunt deze medewerker 30 dagen terugzetten via Instellingen › Recent verwijderd.`}
         confirmLabel="Verwijderen"
         loading={del.isPending}
         onClose={() => setConfirmDelete(false)}

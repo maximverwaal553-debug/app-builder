@@ -88,3 +88,14 @@ manager@dehaven.nl and removed the user's own preview account(s); the data could
   - Two signature boxes with faint name guides.
   - More than 16 skills switch to a centred flowing paragraph with adaptive font size.
   - Web: opens the certificate in a new tab with a print/PDF button (popup opened inside the tap; falls back to a full-size iframe).
+
+## 2026-12-16: Verwijderde personen terugzetten (30 dagen)
+- **Staff:** deleting is now a soft delete (deleted_at, deleted_by). Sign-offs, notes and dates are kept. Deleted staff are excluded from lists, progress, overview and reminders.
+  - POST /api/staff/{id}/restore {department_id?} restores them. If their department no longer exists it returns 409 and the app asks for a department.
+- **Leidinggevenden:** removing one is a soft remove (removed_at plus a token_version bump, so sessions end and login is refused).
+  - POST /api/team/{id}/restore (owner only) brings them back; their old sessions stay invalid until they log in again.
+  - Re-joining with a code under the same email in the same company restores the existing account.
+- **GET /api/trash:** staff for every member; removed leidinggevenden only for the owner; includes days_left.
+- **Purge:** purge_expired runs in the scheduler loop and deletes permanently after 30 days.
+- **Not soft:** deleting your own login and deleting the company account remain immediate.
+- **UI:** toast with "Ongedaan maken" (6 s) after deleting staff or removing a leidinggevende; "Recent verwijderd" card in Instellingen with days left and "Terugzetten".

@@ -11,6 +11,7 @@ import { api, ApiError, BACKEND_URL, fileUrl, getAuthToken, Settings } from "@/s
 import { useAuth } from "@/src/auth";
 import { ChangePasswordSheet, DeleteAccountSheet } from "@/src/components/account-sheets";
 import { TextSheet } from "@/src/components/edit-sheets";
+import { RecentlyDeletedCard } from "@/src/components/recently-deleted-card";
 import { TeamCard } from "@/src/components/team-card";
 import { ReminderCard } from "@/src/components/reminder-card";
 import { ScreenBackground } from "@/src/components/screen-background";
@@ -166,6 +167,7 @@ export default function SettingsScreen() {
         </View>
 
         <TeamCard />
+        <RecentlyDeletedCard />
 
         <View style={styles.card}>
           <T variant="label" style={styles.cardTitle}>
