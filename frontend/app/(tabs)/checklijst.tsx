@@ -36,6 +36,15 @@ export default function ChecklistTab() {
     onError: (e: Error) => setError(e.message),
   });
 
+  const addStandard = useMutation({
+    mutationFn: (d: Department) => api<{ added: number }>(`/departments/${d.id}/items/standard`, { method: "POST" }),
+    onSuccess: ({ added }, d) => {
+      qc.invalidateQueries();
+      toast(added === 0 ? "Alle standaardtaken staan er al" : `${added} standaardtaken toegevoegd aan ${d.name}`);
+    },
+    onError: (e: Error) => toast(e.message, "error"),
+  });
+
   const tabOffset = USE_NATIVE_TABS ? insets.bottom + NATIVE_TAB_BAR_HEIGHT : 0;
 
   return (
@@ -60,13 +69,13 @@ export default function ChecklistTab() {
           contentContainerStyle={[styles.list, { paddingBottom: tabOffset + space.xl }]}
           refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => { q.refetch(); }} tintColor={colors.brandPrimary} />}
           renderItem={({ item, index }) => (
-            <Animated.View entering={FadeInDown.delay(index * 50).duration(300)}>
+            <Animated.View entering={FadeInDown.delay(index * 50).duration(300)} style={styles.card}>
               <Pressable
                 testID={`department-card-${item.id}`}
                 accessibilityRole="button"
                 accessibilityLabel={`${item.name}: ${item.item_count} taken, ${item.staff_count} medewerkers. Tik om te beheren`}
                 onPress={() => router.push(`/afdeling/${item.id}`)}
-                style={({ pressed }) => [styles.card, pressed && { opacity: 0.92, transform: [{ scale: 0.99 }] }]}
+                style={({ pressed }) => [styles.cardMain, pressed && { opacity: 0.85 }]}
               >
                 <DeptIcon department={item} />
                 <View style={{ flex: 1, gap: 2 }}>
@@ -85,6 +94,16 @@ export default function ChecklistTab() {
                 </View>
                 <Icon name="chevron-right" size={22} color={colors.muted} />
               </Pressable>
+              {item.item_count === 0 && item.has_standard ? (
+                <Button
+                  title="Standaardtaken toevoegen"
+                  icon="list-plus"
+                  loading={addStandard.isPending && addStandard.variables?.id === item.id}
+                  onPress={() => addStandard.mutate(item)}
+                  style={styles.standardBtn}
+                  testID={`department-add-standard-${item.id}`}
+                />
+              ) : null}
             </Animated.View>
           )}
           ListEmptyComponent={
@@ -128,10 +147,7 @@ const useStyles = makeStyles((c) => ({
   header: { paddingHorizontal: space.xl, paddingBottom: space.lg, gap: space.xs, borderBottomWidth: 1, borderBottomColor: c.divider },
   list: { padding: space.xl, gap: space.md },
   card: {
-    flexDirection: "row",
-    alignItems: "center",
     gap: space.md,
-    minHeight: 76,
     padding: space.lg,
     borderRadius: radius.lg,
     backgroundColor: c.surfaceSecondary,
@@ -144,4 +160,6 @@ const useStyles = makeStyles((c) => ({
     elevation: 1,
   },
   empty: { alignItems: "center", gap: space.md, paddingVertical: space.xxl },
+  cardMain: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 44 },
+  standardBtn: { minHeight: 44, paddingVertical: space.sm },
 }));

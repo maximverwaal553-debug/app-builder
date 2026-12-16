@@ -22,7 +22,11 @@ export default function TabsLayout() {
 
   if (USE_NATIVE_TABS) {
     return (
-      <NativeTabs tintColor={colors.brandPrimary}>
+      <NativeTabs
+        tintColor={colors.brandPrimary}
+        iconColor={{ default: colors.muted, selected: colors.brandPrimary }}
+        labelStyle={{ default: { color: colors.muted }, selected: { color: colors.brandPrimary } }}
+      >
         <NativeTabs.Trigger name="index">
           <NativeTabs.Trigger.Icon sf={{ default: "chart.pie", selected: "chart.pie.fill" }} />
           <NativeTabs.Trigger.Label>Overzicht</NativeTabs.Trigger.Label>

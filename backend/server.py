@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import io
 import logging
 import os
 from contextlib import suppress
@@ -24,6 +25,8 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, fi
 from pymongo import ASCENDING, IndexModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.cors import CORSMiddleware
+
+from PIL import Image, ImageOps
 
 from emailer import send_email
 from push import register_push_device, send_push
@@ -158,13 +161,63 @@ DEPT_ICONS = {
 }
 PALETTE_SIZE = 6
 DEFAULT_DEPARTMENTS = [("keuken", "Keuken", "chef-hat"), ("bediening", "Bediening", "concierge-bell")]
+STANDARD_CHECKLIST: dict[str, list[str]] = {
+    "keuken": [
+        "Persoonlijke hygiëne en handen wassen volgens HACCP",
+        "HACCP-principes en kritische controlepunten kennen",
+        "Temperatuurregistratie koelingen en vriezers bijhouden",
+        "Koelcel beheren volgens FIFO en etiketteren",
+        "Allergenen kennen en kruisbesmetting voorkomen",
+        "Messen veilig gebruiken, slijpen en opbergen",
+        "Mise en place voorbereiden volgens receptuur",
+        "Snijtechnieken: brunoise, julienne en chiffonade",
+        "Kooktechnieken: braden, pocheren en garen",
+        "Goederenontvangst controleren en opslaan",
+        "Schoonmaakschema keuken uitvoeren en aftekenen",
+        "Afwas en vaatwasser correct bedienen",
+    ],
+    "bediening": [
+        "Gasten ontvangen en naar tafel begeleiden",
+        "Tafel dekken volgens huisstijl",
+        "Menukaart en gerechten uitleggen",
+        "Allergenen uitleggen en doorgeven aan de keuken",
+        "Bestelling opnemen in de kassa",
+        "Dranken tappen en schenken",
+        "Wijn presenteren, openen en serveren",
+        "Gerechten serveren en tafels afruimen",
+        "Afrekenen: pin, contant en splitsen",
+        "Klachten professioneel afhandelen",
+        "Reserveringen en telefoon aannemen",
+        "Openings- en sluitingsprocedure uitvoeren",
+    ],
+}
 
 
-async def create_default_departments(company_id: str) -> dict[str, str]:
+def standard_key(name: str) -> Optional[str]:
+    key = name.strip().lower()
+    return key if key in STANDARD_CHECKLIST else None
+
+
+async def add_standard_items(company_id: str, department_id: str, key: str) -> int:
+    """Append standard items not yet present (case-insensitive title match). Returns number added."""
+    query = {"company_id": ObjectId(company_id), "department_id": ObjectId(department_id)}
+    existing = await db.checklist_items.find(query, {"title": 1, "order": 1}).to_list(1000)
+    titles = {e["title"].strip().lower() for e in existing}
+    order = max((e["order"] for e in existing), default=-1) + 1
+    missing = [t for t in STANDARD_CHECKLIST[key] if t.lower() not in titles][: max(0, 200 - len(existing))]
+    docs = [ChecklistItem(company_id=company_id, department_id=department_id, title=t, order=order + i).to_mongo() for i, t in enumerate(missing)]
+    if docs:
+        await db.checklist_items.insert_many(docs)
+    return len(docs)
+
+
+async def create_default_departments(company_id: str, seed_items: bool = False) -> dict[str, str]:
     ids: dict[str, str] = {}
     for i, (key, name, icon) in enumerate(DEFAULT_DEPARTMENTS):
         d = Department(company_id=company_id, name=name, icon=icon, color=i, order=i, created_at=now_iso())
         ids[key] = str((await db.departments.insert_one(d.to_mongo())).inserted_id)
+        if seed_items:
+            await add_standard_items(company_id, ids[key], key)
     return ids
 
 
@@ -272,7 +325,7 @@ async def register(body: RegisterIn):
     except Exception:
         await db.companies.delete_one({"_id": ObjectId(cid)})
         raise HTTPException(400, "Dit e-mailadres is al geregistreerd")
-    await create_default_departments(cid)
+    await create_default_departments(cid, seed_items=True)
     return AuthOut(token=make_token(uid, cid), user=CurrentUser(id=uid, email=email, company_id=cid, company_name=company.name))
 
 
@@ -480,10 +533,14 @@ class DepartmentOut(BaseModel):
     order: int
     item_count: int = 0
     staff_count: int = 0
+    has_standard: bool = False
 
 
 def dept_out(d: Department, item_count: int = 0, staff_count: int = 0) -> DepartmentOut:
-    return DepartmentOut(id=d.id, name=d.name, note=d.note, icon=d.icon, color=d.color, order=d.order, item_count=item_count, staff_count=staff_count)
+    return DepartmentOut(
+        id=d.id, name=d.name, note=d.note, icon=d.icon, color=d.color, order=d.order,
+        item_count=item_count, staff_count=staff_count, has_standard=standard_key(d.name) is not None,
+    )
 
 
 def check_icon(icon: Optional[str]) -> None:
@@ -656,6 +713,15 @@ async def delete_item(item_id: str, user: CurrentUser = Depends(get_current_user
     await db.signoffs.delete_many({"company_id": cid, "item_id": ObjectId(i.id)})
     await db.checklist_items.delete_one({"_id": ObjectId(i.id), "company_id": cid})
     return {"ok": True}
+
+
+@api.post("/departments/{dept_id}/items/standard")
+async def add_standard(dept_id: str, user: CurrentUser = Depends(get_current_user)):
+    d = await get_own_department(dept_id, user.company_id)
+    key = standard_key(d.name)
+    if not key:
+        raise HTTPException(400, "Standaardtaken zijn alleen beschikbaar voor Keuken en Bediening")
+    return {"added": await add_standard_items(user.company_id, d.id, key)}
 
 
 @api.put("/departments/{dept_id}/items/order", response_model=list[ChecklistItemOut])
@@ -1030,7 +1096,27 @@ async def logo_data_uri(user: CurrentUser = Depends(get_current_user)):
         data, _ = await run_in_threadpool(get_object, company.logo_path)
     except Exception:
         raise HTTPException(502, "Logo kon niet worden geladen")
-    return {"data_uri": f"data:{doc['content_type']};base64,{base64.b64encode(data).decode()}"}
+    try:
+        faded = await run_in_threadpool(fade_logo, data)
+    except Exception:
+        raise HTTPException(422, "Logo kon niet worden verwerkt")
+    return {"data_uri": f"data:image/jpeg;base64,{base64.b64encode(faded).decode()}"}
+
+
+WATERMARK_STRENGTH = 0.10  # ~10% logo, 90% white
+
+
+def fade_logo(data: bytes) -> bytes:
+    """Pre-fade the logo onto white so the certificate never depends on CSS opacity/transparency in the phone's PDF renderer."""
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    img.thumbnail((1400, 1400))
+    rgba = img.convert("RGBA")
+    white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+    flat = Image.alpha_composite(white, rgba).convert("RGB")
+    faded = Image.blend(Image.new("RGB", flat.size, (255, 255, 255)), flat, WATERMARK_STRENGTH)
+    out = io.BytesIO()
+    faded.save(out, "JPEG", quality=85)
+    return out.getvalue()
 
 
 @api.put("/settings/reminders", response_model=SettingsOut)

@@ -118,13 +118,13 @@ export default function SettingsScreen() {
             Bedrijf
           </T>
           <View style={styles.infoRow}>
-            <Icon name="building-2" size={20} color={colors.muted} />
+            <Icon name="building-2" size={20} color={colors.brandPrimary} />
             <T variant="bodyStrong" style={{ flex: 1 }} testID="settings-company-name">
               {settings.data?.company_name ?? user?.company_name}
             </T>
           </View>
           <View style={styles.infoRow}>
-            <Icon name="mail" size={20} color={colors.muted} />
+            <Icon name="mail" size={20} color={colors.brandPrimary} />
             <T style={{ flex: 1 }} testID="settings-email">
               {user?.email}
             </T>
@@ -181,7 +181,7 @@ export default function SettingsScreen() {
             </View>
           ) : (
             <View style={[styles.logoBox, styles.logoEmpty]} testID="settings-logo-empty">
-              <Icon name="award" size={28} color={colors.muted} />
+              <Icon name="award" size={28} color={colors.brandPrimary} />
               <T variant="caption">Nog geen logo – certificaten gebruiken de standaard opmaak</T>
             </View>
           )}

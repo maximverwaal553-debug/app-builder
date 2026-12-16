@@ -92,6 +92,15 @@ export default function DepartmentManageScreen() {
     onError: (e: Error) => toast(e.message, "error"),
   });
 
+  const addStandard = useMutation({
+    mutationFn: () => api<{ added: number }>(`/departments/${id}/items/standard`, { method: "POST" }),
+    onSuccess: ({ added }) => {
+      toast(added === 0 ? "Alle standaardtaken staan er al" : `${added} standaardtaken toegevoegd`);
+      refreshAll();
+    },
+    onError: (e: Error) => toast(e.message, "error"),
+  });
+
   const reorder = useMutation({
     mutationFn: (ids: string[]) => api<ChecklistItem[]>(`/departments/${id}/items/order`, { method: "PUT", body: { item_ids: ids } }),
     onMutate: async (ids) => {
@@ -136,8 +145,8 @@ export default function DepartmentManageScreen() {
           onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/checklijst"))}
           style={({ pressed }) => [styles.back, pressed && { opacity: 0.6 }]}
         >
-          <Icon name="chevron-left" size={26} color={colors.onSurface} />
-          <T variant="bodyStrong">Checklijst</T>
+          <Icon name="chevron-left" size={26} color={colors.brandPrimary} />
+          <T variant="bodyStrong" style={{ color: colors.brandPrimary }}>Checklijst</T>
         </Pressable>
         {dept ? (
           <View style={styles.titleRow}>
@@ -161,7 +170,7 @@ export default function DepartmentManageScreen() {
               }}
               style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: colors.surfaceTertiary }]}
             >
-              <Icon name="pencil" size={20} color={colors.onSurface} />
+              <Icon name="pencil" size={20} color={colors.brandPrimary} />
             </Pressable>
           </View>
         ) : null}
@@ -219,6 +228,16 @@ export default function DepartmentManageScreen() {
                   testID="add-item-button"
                 />
               </View>
+              {dept.has_standard && items.length > 0 ? (
+                <Button
+                  title="Standaardtaken toevoegen"
+                  icon="list-plus"
+                  variant="secondary"
+                  loading={addStandard.isPending}
+                  onPress={() => addStandard.mutate()}
+                  testID="add-standard-items-button"
+                />
+              ) : null}
             </View>
           }
           ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
@@ -229,8 +248,20 @@ export default function DepartmentManageScreen() {
                 Nog geen taken – voeg je eerste taak toe
               </T>
               <T style={{ color: colors.muted, textAlign: "center" }}>
-                Bijvoorbeeld “Mise en place voorbereiden” of “Gasten ontvangen”.
+                {dept.has_standard
+                  ? `Begin snel met de standaardlijst voor ${dept.name}, en pas die daarna naar wens aan.`
+                  : "Bijvoorbeeld “Mise en place voorbereiden” of “Gasten ontvangen”."}
               </T>
+              {dept.has_standard ? (
+                <Button
+                  title="Standaardtaken toevoegen"
+                  icon="list-plus"
+                  loading={addStandard.isPending}
+                  onPress={() => addStandard.mutate()}
+                  style={{ alignSelf: "stretch" }}
+                  testID="empty-add-standard-items-button"
+                />
+              ) : null}
             </View>
           }
           renderItem={({ item, index }) => (
@@ -385,7 +416,7 @@ function RowButton({
       onPress={onPress}
       style={({ pressed }) => [styles.iconBtn, disabled && { opacity: 0.3 }, pressed && { backgroundColor: colors.surfaceTertiary }]}
     >
-      <Icon name={icon} size={20} color={danger ? colors.error : colors.onSurfaceTertiary} />
+      <Icon name={icon} size={20} color={danger ? colors.error : colors.brandPrimary} />
     </Pressable>
   );
 }

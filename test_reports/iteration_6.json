@@ -1,0 +1,33 @@
+{
+  "summary": "Tested the backend (13/13 pytest pass) and the mobile web UI at 390x844. Standard tasks: registering seeds 12 Keuken and 12 Bediening items with has_standard=true; custom departments have has_standard=false and return 400. Re-adding gives {added:0} when all items exist and adds only the missing ones after deletes or renames. A title that only changes case counts as present, and no duplicates are created. Another company gets 404, no auth gets 401/403. The logo data-uri is null without a logo and a faded JPEG data URI after a PNG or JPG upload (centre pixel >= 200, transparent PNG becomes white). It is null again after the logo is deleted and null for other companies. UI: the Checklijst card button (department-add-standard-{id}) adds 12 tasks with a green toast and does not navigate. The empty-state button, the header button and the 'Alle standaardtaken staan er al' toast work. Certificate without a logo: the sheet is prefilled with name and DD-MM-YYYY date; the switch is disabled and off with a hint. certificate-add-logo-button goes to /instellingen, and the empty-name and bad-date errors show (31-02-2026, abc). Certificate with a logo: the switch is on by default (green track, white thumb). The captured iframe HTML has the edited name, the manager name (HTML escaped), the parsed date '3 mei 2026', the faded logo img, 2 signature blocks, the footer and the 842x595 page. With the switch off it uses the emblem and does not call data-uri. The staff name never changes. Colours: tab labels, back button and the 44px logout circle are rgb(46,79,59) = #2E4F3B. Regression: login, add staff, ticking 3 of 12 = 25%, which persists after reload. No deprecated Expo packages found.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Checklijst department card", "issue": "On web the 'Standaardtaken toevoegen' Button is nested inside the card Pressable, which gives <button> inside <button>. React logs 2 console errors ('<button> cannot contain a nested <button>', hydration error) and shows the red dev error badge. Tapping still works and does not navigate. Fix: render the button as a sibling below the card's Pressable (or make the card a View with a separate pressable area). Reference: app/(tabs)/checklijst.tsx:73-106", "testID": "department-add-standard-{id}", "priority": "MEDIUM"},
+      {"component": "Certificate sheet date (web)", "issue": "Future dates (e.g. 01-01-2099) are accepted on web, but native limits the picker to today (maximumDate). Add a check that the date is not after today. Reference: src/components/certificate-sheet.tsx:67-74", "testID": "certificate-date-input", "priority": "LOW"},
+      {"component": "Certificate sheet validation", "issue": "On web the date is validated before the name, so when both are wrong only the date error shows. Validate both at once. Reference: src/components/certificate-sheet.tsx:65-78", "testID": "certificate-create-button", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Staff detail", "issues": ["The 'Wijzigen' link next to the department badge sits about 11px lower than the badge (vertical misalignment)."]},
+      {"screen": "Instellingen", "issues": ["A long email (test_iter7_...@example.com) runs to or past the right edge of the Bedrijf card. Add numberOfLines/ellipsizeMode or flexShrink."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_standard_tasks_logo_uri.py", "/app/backend/tests/setup_iter7_data.py", "/app/test_reports/pytest/pytest_iter6.xml"],
+  "action_items": [
+    "Move the Standaardtaken button out of the department card Pressable in checklijst.tsx to remove the nested <button> console error on web",
+    "Certificate web date: reject future dates and show name and date errors together",
+    "Minor: align 'Wijzigen' with the department badge on staff detail; truncate the long email on Instellingen"
+  ],
+  "critical_code_review_comments": [
+    "add_standard_items: the cap of 200 items is fine; matching is case-insensitive on stripped titles, as specified",
+    "Certificate HTML escapes all user input; only a data:image base64 regex is allowed as the logo source"
+  ],
+  "updated_files": ["/app/backend/tests/test_standard_tasks_logo_uri.py", "/app/backend/tests/setup_iter7_data.py"],
+  "success_rate": {"backend": "100%", "frontend": "95%"},
+  "seed_data_creation": "Created test_std_*@example.com and test_std_other_* (deleted in pytest teardown) and test_iter7_1797445081@example.com (deleted via DELETE /api/account). On test_std_10801 only certificates were generated; no data was changed.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Use tests/setup_iter7_data.py to create an account: Bediening emptied, TEST_Bar with 1 task and a staff member at 100%, no logo. Remove it with `python tests/setup_iter7_data.py delete <email>`. To capture the certificate HTML on web, patch Element.prototype.remove in page.evaluate after the page loads; the iframe is removed 1s after print. add_init_script hooks did not work here."
+}

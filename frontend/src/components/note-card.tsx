@@ -11,11 +11,11 @@ export function NoteCard({ note, onEdit, testID }: { note: string; onEdit?: () =
   const body = (
     <>
       <View style={styles.head}>
-        <Icon name="sticky-note" size={18} color={colors.warning} />
-        <T variant="label" style={{ flex: 1, color: colors.warning }}>
+        <Icon name="sticky-note" size={18} color={colors.brandPrimary} />
+        <T variant="label" style={{ flex: 1, color: colors.brandPrimary }}>
           Uitleg
         </T>
-        {onEdit ? <Icon name="pencil" size={18} color={colors.muted} /> : null}
+        {onEdit ? <Icon name="pencil" size={18} color={colors.brandPrimary} /> : null}
       </View>
       <T testID={testID ? `${testID}-text` : undefined} style={note ? undefined : { color: colors.muted }}>
         {note || "Voeg een korte uitleg toe, bijvoorbeeld werktijden of waar materialen liggen."}

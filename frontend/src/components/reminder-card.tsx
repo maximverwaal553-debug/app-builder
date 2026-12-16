@@ -104,6 +104,8 @@ export function ReminderCard({ settings }: { settings: Settings }) {
           onValueChange={onToggle}
           trackColor={{ true: colors.brandPrimary, false: colors.borderStrong }}
           thumbColor={colors.surfaceSecondary}
+          // react-native-web uses its own teal thumb color unless activeThumbColor is set.
+          {...({ activeThumbColor: colors.surfaceSecondary } as object)}
         />
       </View>
 
@@ -166,7 +168,7 @@ export function ReminderCard({ settings }: { settings: Settings }) {
               onPress={() => update({ time: shiftTime(r.time, -30) })}
               style={styles.stepBtn}
             >
-              <Icon name="chevron-left" size={22} color={colors.onSurface} />
+              <Icon name="chevron-left" size={22} color={colors.brandPrimary} />
             </Pressable>
             <T style={styles.time} testID="reminder-time-value" accessibilityLabel={`Tijdstip ${r.time}`}>
               {r.time}
@@ -178,7 +180,7 @@ export function ReminderCard({ settings }: { settings: Settings }) {
               onPress={() => update({ time: shiftTime(r.time, 30) })}
               style={styles.stepBtn}
             >
-              <Icon name="chevron-right" size={22} color={colors.onSurface} />
+              <Icon name="chevron-right" size={22} color={colors.brandPrimary} />
             </Pressable>
           </View>
 

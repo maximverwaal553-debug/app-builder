@@ -36,7 +36,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             testID="toast-message"
             accessibilityLiveRegion="polite"
             accessibilityRole="alert"
-            style={[styles.toast, { backgroundColor: toast.type === "error" ? colors.error : colors.surfaceInverse }]}
+            style={[styles.toast, { backgroundColor: toast.type === "error" ? colors.error : colors.brandPrimary }]}
           >
             <Icon
               name={toast.type === "error" ? "triangle-alert" : "circle-check"}

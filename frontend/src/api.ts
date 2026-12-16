@@ -11,6 +11,7 @@ export type Department = {
   order: number;
   item_count: number;
   staff_count: number;
+  has_standard: boolean;
 };
 export type ChecklistItem = { id: string; department_id: string; title: string; order: number };
 export type StaffMember = {

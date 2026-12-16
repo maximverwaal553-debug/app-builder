@@ -54,7 +54,7 @@ export default function OverviewScreen() {
               onPress={() => setConfirmLogout(true)}
               style={({ pressed }) => [styles.logout, pressed && { opacity: 0.7 }]}
             >
-              <Icon name="log-out" size={20} color={colors.onSurfaceInverse} />
+              <Icon name="log-out" size={20} color={colors.onBrandPrimary} />
             </Pressable>
           </View>
           <View style={styles.heroStats}>
@@ -199,7 +199,9 @@ const useStyles = makeStyles((c) => ({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: "rgba(255,255,255,0.18)",
+    backgroundColor: c.brandPrimary,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.35)",
     alignItems: "center",
     justifyContent: "center",
   },

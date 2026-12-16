@@ -3,13 +3,14 @@ import dayjs from "dayjs";
 import "dayjs/locale/nl";
 import * as Haptics from "expo-haptics";
 import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ActivityIndicator, FlatList, Platform, Pressable, RefreshControl, View } from "react-native";
 import Animated, { ZoomIn } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api, StaffDetail, StaffItem } from "@/src/api";
 import { useAuth } from "@/src/auth";
+import { CertificateSheet } from "@/src/components/certificate-sheet";
 import { DepartmentPicker } from "@/src/components/department-picker";
 import { NoteCard } from "@/src/components/note-card";
 import { ScreenBackground } from "@/src/components/screen-background";
@@ -18,7 +19,7 @@ import { ConfirmSheet, Sheet } from "@/src/components/sheet";
 import { useToast } from "@/src/components/toast";
 import { Button, DeptBadge, ErrorState, Icon, ProgressBar, T, useDeptColors } from "@/src/components/ui";
 import { shareCertificate } from "@/src/certificate";
-import { useDepartments } from "@/src/departments";
+import { useDepartments, useSettings } from "@/src/departments";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
 
 dayjs.locale("nl");
@@ -87,6 +88,8 @@ export default function StaffDetailScreen() {
 
   const [moving, setMoving] = useState(false);
   const [certLoading, setCertLoading] = useState(false);
+  const [certOpen, setCertOpen] = useState(false);
+  const settings = useSettings();
   const [moveTo, setMoveTo] = useState<string | undefined>();
   const { departments } = useDepartments();
   const move = useMutation({
@@ -115,6 +118,8 @@ export default function StaffDetailScreen() {
   });
 
   const data = q.data;
+  const completedAt = data?.completed_at;
+  const certDate = useMemo(() => (completedAt ? new Date(completedAt) : new Date()), [completedAt]);
   const accent = useDeptColors(data?.department.color ?? 0).fg;
 
   if (!authLoading && !user) return <Redirect href="/login" />;
@@ -139,8 +144,8 @@ export default function StaffDetailScreen() {
             onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/personeel"))}
             style={({ pressed }) => [styles.back, pressed && { opacity: 0.6 }]}
           >
-            <Icon name="chevron-left" size={26} color={colors.onSurface} />
-            <T variant="bodyStrong">Personeel</T>
+            <Icon name="chevron-left" size={26} color={colors.brandPrimary} />
+            <T variant="bodyStrong" style={{ color: colors.brandPrimary }}>Personeel</T>
           </Pressable>
         </View>
         {data ? (
@@ -198,17 +203,7 @@ export default function StaffDetailScreen() {
                   name={data.name}
                   date={dayjs(data.completed_at).format("D MMMM YYYY")}
                   loading={certLoading}
-                  onPress={async () => {
-                    setCertLoading(true);
-                    try {
-                      const logo = await api<{ data_uri: string | null }>("/settings/logo/data-uri").catch(() => ({ data_uri: null }));
-                      await shareCertificate(data, user?.company_name ?? "", logo.data_uri);
-                    } catch {
-                      toast("Certificaat maken mislukt. Probeer het opnieuw.", "error");
-                    } finally {
-                      setCertLoading(false);
-                    }
-                  }}
+                  onPress={() => setCertOpen(true)}
                 />
               ) : null}
               {data.department.note ? <NoteCard note={data.department.note} testID="staff-detail-note" /> : null}
@@ -223,9 +218,12 @@ export default function StaffDetailScreen() {
               <T variant="bodyStrong" style={{ textAlign: "center" }}>
                 Nog geen taken voor {data.department.name}
               </T>
+              <T style={{ color: colors.muted, textAlign: "center" }}>
+                Voeg eerst taken toe in Checklijst. Daarna kun je ze hier afvinken.
+              </T>
               <Button
-                title="Taken toevoegen"
-                icon="plus"
+                title={data.department.has_standard ? "Standaardtaken toevoegen" : "Taken toevoegen"}
+                icon={data.department.has_standard ? "list-plus" : "plus"}
                 variant="secondary"
                 onPress={() => router.push(`/afdeling/${data.department_id}`)}
                 testID="staff-detail-manage-items"
@@ -309,6 +307,34 @@ export default function StaffDetailScreen() {
           />
         </View>
       </Sheet>
+      {data ? (
+        <CertificateSheet
+          visible={certOpen}
+          onClose={() => setCertOpen(false)}
+          initialName={data.name}
+          initialDate={certDate}
+          loading={certLoading}
+          hasLogo={!!settings.data?.logo_url}
+          onAddLogo={() => {
+            setCertOpen(false);
+            router.push("/(tabs)/instellingen");
+          }}
+          onSubmit={async (v) => {
+            setCertLoading(true);
+            try {
+              const logo = v.watermark
+                ? await api<{ data_uri: string | null }>("/settings/logo/data-uri").catch(() => ({ data_uri: null }))
+                : { data_uri: null };
+              setCertOpen(false);
+              await shareCertificate(data, user?.company_name ?? "", logo.data_uri, v);
+            } catch {
+              toast("Certificaat maken mislukt. Probeer het opnieuw.", "error");
+            } finally {
+              setCertLoading(false);
+            }
+          }}
+        />
+      ) : null}
     </ScreenBackground>
   );
 }
@@ -395,13 +421,19 @@ function ChecklistRow({
           </T>
           {item.signed_off && item.note ? (
             <View style={styles.noteBox}>
-              <Icon name="sticky-note" size={14} color={colors.warning} />
+              <Icon name="sticky-note" size={14} color={colors.brandSecondary} />
               <T variant="caption" style={styles.noteText} testID={`checklist-item-note-${item.id}`}>
                 {item.note}
               </T>
             </View>
           ) : null}
         </View>
+        {!item.signed_off ? (
+          <View style={styles.tickPill} testID={`checklist-item-tick-${item.id}`}>
+            <Icon name="check" size={16} color={colors.onBrandPrimary} />
+            <T style={styles.tickPillText}>Afvinken</T>
+          </View>
+        ) : null}
       </Pressable>
       {item.signed_off ? (
         <Pressable
@@ -411,7 +443,7 @@ function ChecklistRow({
           onPress={onNote}
           style={({ pressed }) => [styles.noteBtn, pressed && { backgroundColor: colors.surfaceTertiary }]}
         >
-          <Icon name={item.note ? "pencil" : "sticky-note"} size={20} color={colors.muted} />
+          <Icon name={item.note ? "pencil" : "sticky-note"} size={20} color={colors.brandPrimary} />
         </Pressable>
       ) : null}
     </View>
@@ -494,13 +526,15 @@ const useStyles = makeStyles((c) => ({
   },
   rowFirst: { borderTopWidth: 1, borderTopLeftRadius: radius.md, borderTopRightRadius: radius.md },
   rowLast: { borderBottomWidth: 1, borderBottomLeftRadius: radius.md, borderBottomRightRadius: radius.md },
-  sep: { height: 1, backgroundColor: c.divider, marginLeft: space.lg + 28 + space.lg },
+  sep: { height: 1, backgroundColor: c.divider, marginLeft: space.lg + 32 + space.lg },
+  tickPill: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 36, paddingHorizontal: space.md, borderRadius: 18, backgroundColor: c.brandPrimary },
+  tickPillText: { fontFamily: fonts.semibold, fontSize: 14, color: c.onBrandPrimary },
   box: {
-    width: 28,
-    height: 28,
+    width: 32,
+    height: 32,
     borderRadius: radius.sm,
-    borderWidth: 2,
-    borderColor: c.borderStrong,
+    borderWidth: 2.5,
+    borderColor: c.brandPrimary,
     backgroundColor: c.surfaceSecondary,
     alignItems: "center",
     justifyContent: "center",

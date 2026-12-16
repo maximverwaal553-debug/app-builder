@@ -54,3 +54,14 @@ manager@dehaven.nl and removed the user's own preview account(s); the data could
 - Test suites delete their own accounts in teardown (DELETE /api/account, fallback = remove exactly that test email).
   No broad session cleanup: pytest-xdist workers run in parallel and would delete each other's accounts.
 - Always use test_*@example.com emails for test accounts.
+
+
+## 2026-12-16: Standard tasks back + certificate rebuild + colour pass
+- Registration seeds 12 standard tasks each for Keuken and Bediening (fully editable). POST /api/departments/{id}/items/standard adds only the missing standard tasks (case-insensitive, no duplicates); only for departments named Keuken/Bediening (DepartmentOut.has_standard).
+- Buttons "Standaardtaken toevoegen": on the Checklijst card (empty Keuken/Bediening), in the department empty state and in the department header.
+- Real account maximverwaal553@gmail.com: standard tasks added to its empty Keuken + Bediening (nothing else touched).
+- Certificate: fixed 842×595 single page; the backend pre-fades the logo (Pillow, blended with white, JPEG) so there is no dependency on CSS opacity; standard emblem watermark (rosette + laurel + cloche) when there is no logo or the switch is off; official text; two signature spaces; footer "Gemaakt met Horeca Checklijst".
+- Certificate sheet: Naam, Datum (native date picker; web text field), optional Naam leidinggevende, logo switch (disabled with "Logo toevoegen" link when there is no logo).
+- Staff checklist: big green "Afvinken" pill + green checkbox outline; the empty state links to the standard tasks.
+- Colour consistency: primary green on tabs (incl. NativeTabs iconColor/labelStyle), back buttons, header icons, the Overzicht top-right logout circle, switches (white thumb on web), toasts.
+- Backlog: future dates are accepted in the web date field; show both name and date errors; align "Wijzigen" with the department badge; wrap long emails in Instellingen.
