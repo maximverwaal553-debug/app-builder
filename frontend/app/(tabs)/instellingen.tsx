@@ -12,6 +12,7 @@ import { useAuth } from "@/src/auth";
 import { ChangePasswordSheet, DeleteAccountSheet } from "@/src/components/account-sheets";
 import { TextSheet } from "@/src/components/edit-sheets";
 import { PlanCard } from "@/src/components/plan-card";
+import { openPrivacy, openSupportMail } from "@/src/links";
 import { StaffPermissionCard } from "@/src/components/staff-permission-card";
 import { RecentlyDeletedCard } from "@/src/components/recently-deleted-card";
 import { TeamCard } from "@/src/components/team-card";
@@ -273,6 +274,8 @@ export default function SettingsScreen() {
             onPress={() => setChangePw(true)}
             testID="settings-change-password-button"
           />
+          <Button title="Privacybeleid" icon="shield" variant="ghost" onPress={openPrivacy} testID="settings-privacy-button" />
+          <Button title="Hulp & contact" icon="mail" variant="ghost" onPress={openSupportMail} testID="settings-support-button" />
           <Button title="Uitloggen" icon="log-out" variant="secondary" onPress={() => setConfirmLogout(true)} testID="settings-logout-button" />
           <Button
             title={isOwner ? "Account verwijderen" : "Mijn login verwijderen"}

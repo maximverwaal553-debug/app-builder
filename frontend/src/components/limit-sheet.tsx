@@ -5,6 +5,7 @@ import { View } from "react-native";
 
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth";
+import { PURCHASES_AVAILABLE } from "@/src/purchases";
 import { Sheet } from "@/src/components/sheet";
 import { Button, Icon, T } from "@/src/components/ui";
 import { makeStyles, radius, space, useTheme } from "@/src/theme";
@@ -49,19 +50,25 @@ function LimitSheet({ visible, onClose }: { visible: boolean; onClose: () => voi
         <View style={styles.info}>
           <Icon name="users" size={24} color={colors.brandPrimary} />
           <T style={{ flex: 1 }} testID="limit-sheet-message">
-            {p ? `${planLine(p)}. ` : ""}Upgrade je plan of verwijder medewerkers die niet meer bij je werken. Al het andere blijft gewoon
+            {p ? `${planLine(p)}. ` : ""}{PURCHASES_AVAILABLE ? "Upgrade je plan of verwijder" : "Verwijder"} medewerkers die niet meer bij je werken. Al het andere blijft gewoon
             werken.
           </T>
         </View>
-        <Button
-          title="Plan upgraden"
-          icon="sparkles"
-          onPress={() => {
-            onClose();
-            router.push({ pathname: "/(tabs)/instellingen", params: { plan: "1" } });
-          }}
-          testID="limit-sheet-upgrade-button"
-        />
+        {PURCHASES_AVAILABLE ? (
+          <Button
+            title="Plan upgraden"
+            icon="sparkles"
+            onPress={() => {
+              onClose();
+              router.push({ pathname: "/(tabs)/instellingen", params: { plan: "1" } });
+            }}
+            testID="limit-sheet-upgrade-button"
+          />
+        ) : (
+          <T variant="caption" style={{ textAlign: "center" }} testID="limit-sheet-coming-soon">
+            Meer medewerkers toevoegen komt binnenkort beschikbaar.
+          </T>
+        )}
         <Button
           title="Medewerkers opschonen"
           icon="user-minus"

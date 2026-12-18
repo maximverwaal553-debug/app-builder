@@ -8,10 +8,10 @@
     "scheme": "horecachecklijst",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "com.emergent.appbuilder.h6hcgd",
       "infoPlist": {
-        "NSPhotoLibraryUsageDescription": "Kies een foto van je zaak als achtergrond",
+        "NSPhotoLibraryUsageDescription": "Kies een foto of logo van je zaak",
         "ITSAppUsesNonExemptEncryption": false,
         "CFBundleDevelopmentRegion": "nl"
       },
@@ -51,7 +51,7 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Kies een foto van je zaak als achtergrond",
+          "photosPermission": "Kies een foto of logo van je zaak",
           "cameraPermission": false,
           "microphonePermission": false
         }

@@ -124,3 +124,9 @@ manager@dehaven.nl and removed the user's own preview account(s); the data could
   - The backend returns 403 with a Dutch message. src/rights.ts useRights() hides controls and shows owner-only notes.
 - **Text polish:** T uses textBreakStrategy simple and no hyphenation; button labels shrink and centre; emails are truncated at the end.
 - **Code review:** bcrypt calls run in a threadpool; the reset-email task is kept in BACKGROUND_TASKS; the owner_lock expires after 60 s.
+
+## 2026-12-18: App Store readiness
+- **Public pages:** /api/privacy (Dutch privacy policy) and /api/support (contact maximverwaal553@gmail.com), in backend/legal.py.
+- **Links:** "Privacybeleid" and "Hulp & contact" (mailto) in Instellingen; privacy link on the register screen. URLs are built from EXPO_PUBLIC_BACKEND_URL in src/links.ts.
+- **Plans:** prices and buy buttons are hidden while PURCHASES_AVAILABLE=false; the limit sheet says "Meer medewerkers toevoegen komt binnenkort beschikbaar". The limit is still enforced.
+- **app.json:** photo permission text "Kies een foto of logo van je zaak"; ios.supportsTablet=false.

@@ -1713,6 +1713,9 @@ async def download_file(path: str, auth: Optional[str] = Query(None), creds: Opt
     return Response(content=data, media_type=rec.content_type, headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
+from legal import router as legal_router  # noqa: E402
+
+api.include_router(legal_router)
 app.include_router(api)
 app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { View } from "react-native";
 
 import { useToast } from "@/src/components/toast";
-import { purchaseProduct, PURCHASES_AVAILABLE, PURCHASES_UNAVAILABLE_MESSAGE, PurchaseResult, restorePurchases } from "@/src/purchases";
+import { purchaseProduct, PURCHASES_AVAILABLE, PurchaseResult, restorePurchases } from "@/src/purchases";
 import { planLine, usePlan } from "@/src/components/limit-sheet";
 import { Button, Icon, T } from "@/src/components/ui";
 import { makeStyles, radius, space, useTheme } from "@/src/theme";
@@ -40,7 +40,7 @@ export function PlanCard() {
         Plan
       </T>
       <T testID="plan-line">{p ? planLine(p) : "…"}</T>
-      {p && p.products.length ? (
+      {p && PURCHASES_AVAILABLE && p.products.length ? (
         <View style={{ gap: space.sm }}>
           {p.products.map((pr) => (
             <View key={pr.id} style={styles.product} testID={`plan-product-${pr.id}`}>
@@ -65,17 +65,17 @@ export function PlanCard() {
           ))}
         </View>
       ) : null}
-      {p && !p.products.length ? (
+      {p && PURCHASES_AVAILABLE && !p.products.length ? (
         <T variant="caption" testID="plan-max">
           Je hebt het hoogste plan. Bedankt!
         </T>
       ) : null}
       {p?.can_purchase && !PURCHASES_AVAILABLE && p.products.length ? (
         <T variant="caption" testID="plan-unavailable-note">
-          {PURCHASES_UNAVAILABLE_MESSAGE}
+          Meer medewerkers toevoegen komt binnenkort beschikbaar.
         </T>
       ) : null}
-      {p?.can_purchase ? (
+      {p?.can_purchase && PURCHASES_AVAILABLE ? (
         <Button
           title="Aankopen herstellen"
           icon="rotate-ccw"

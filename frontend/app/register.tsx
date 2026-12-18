@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { useAuth } from "@/src/auth";
+import { openPrivacy } from "@/src/links";
 import { AuthShell } from "@/src/components/auth-form";
 import { Button, T, TextField } from "@/src/components/ui";
 import { fonts, makeStyles, radius, space, useTheme } from "@/src/theme";
@@ -168,6 +169,13 @@ export default function Register() {
         loading={loading}
         testID="register-submit-button"
       />
+      <T variant="caption" style={{ textAlign: "center" }}>
+        Door een account aan te maken ga je akkoord met ons{" "}
+        <T variant="caption" style={{ color: colors.brandPrimary, textDecorationLine: "underline" }} onPress={openPrivacy} testID="register-privacy-link" accessibilityRole="link">
+          privacybeleid
+        </T>
+        .
+      </T>
     </AuthShell>
   );
 }
